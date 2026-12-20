@@ -61,9 +61,9 @@ The experimental tier compares three feature groups against the existing models 
 | --- | --- |
 | Compact prior-day | Elo, shrunk scoring and conceding rates, home-venue prior, rest difference, 14-day and 15–21-day match load, recent cup difference, prior-day season points per game, and travel distance |
 | Compact with xG | Prior-day inputs plus shrunk xG and non-penalty set-piece xG matchup rates and recent coverage. Team rates borrow from the competition's history available on that date. |
-| Compact with projected squad | Adds expected minutes lost from recent unavailable players, projected-XI co-start frequency, and the market-value gap between starters and available substitutes |
+| Compact with projected squad | Adds prior minutes per team match lost to known absences, roster exclusions or transfers, projected-XI co-start frequency, and the gap between starter and substitute log valuations |
 
-Understat coverage is limited to the five leagues and seasons present in the archive. A missing shot map contributes no set-piece observation. Recent team history uses a 12-match, 180-day window, so stale or missing xG falls back to the competition prior and is reflected in the coverage fields. The date-level backtest admits a completed match's events on the following day. The downloaded archive is a historical release, so this test does not establish the exact publication time of later vendor revisions. [Understat fixture and shot archive via xGTables](https://www.xgtables.io/understat-data/)
+Understat coverage is limited to the five leagues and seasons present in the archive. A missing shot map contributes no set-piece observation. Recent team history uses a 12-match, 180-day window, so stale or missing xG falls back to the competition prior and is reflected in the coverage fields. The date-level backtest admits a completed match's events on the following day. The historical release lacks the original publication timestamps for later vendor revisions. [Understat fixture and shot archive via xGTables](https://www.xgtables.io/understat-data/)
 
 The following commands download the historical event files and write the comparison to an isolated artifact:
 
@@ -75,6 +75,15 @@ The following commands download the historical event files and write the compari
 
 Use `--local-player-data` with an existing Transfermarkt cache. Omit it on the first run to download the player archive. The report includes log loss, Brier, ranked probability score and xG coverage comparisons. The normal CLI and dashboard continue to use the primary artifact.
 
+The run linked 10,718 Understat fixtures and found prior xG history for 2,079 of the 4,823 primary holdout fixtures. On that subset, adding xG and set-piece xG to the compact prior-day model lowered independent Poisson 1X2 log loss from 1.0024 to 0.9992. The projected-squad tier had the best validation log loss among the compact candidates.
+
+| Candidate after outcome calibration | 2024/25 1X2 log loss | 2025/26 1X2 log loss | 2024/25 RPS | 2025/26 RPS |
+| --- | ---: | ---: | ---: | ---: |
+| Existing lineup-aware model | 0.9822 | 0.9910 | 0.1991 | 0.1990 |
+| Compact projected-squad model | 0.9938 | 0.9998 | 0.2027 | 0.2017 |
+
+The existing lineup-aware model scored better on both full holdouts, so the compact model is available through the separate benchmark artifact.
+
 | Candidate inputs | Data needed to make them eligible for a future benchmark |
 | --- | --- |
 | Confirmed XI, formation, referee and late scratches | Fixture-level announcements with a verified publication timestamp and prediction cutoff |
@@ -83,7 +92,7 @@ Use `--local-player-data` with an existing Transfermarkt cache. Omit it on the f
 | Stakes, new-manager effects and international load | Point-in-time competition rules and standings, dated manager announcements, and player-level international appearances |
 | Extreme weather, pitch, altitude and time-zone changes | Archived pre-kickoff forecasts and effective-dated venue attributes |
 
-Same-match results, final xG, possession, cards and stoppage time enter historical tables only after play. Raw finishing residuals, woodwork and deflections are outside the mean forecast. The existing draw calibration is evaluated independently for the compact candidate.
+Results, xG, and cards enter feature history after the match day. The mean forecast excludes same-fixture events, raw finishing residuals, woodwork and deflections. The existing draw calibration is evaluated independently for the compact candidate.
 
 ## Forecast a fixture
 
