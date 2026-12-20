@@ -5,7 +5,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.data_ingestion import _clean_dataframe
-from src.lineup import PlayerArchive, Squad, day_number, load_availability, predict_side
+from src.lineup import PlayerArchive, Squad, day_number, lineup_features, load_availability, predict_side
 from src.match_history import build_match_features, replay_history
 
 
@@ -67,6 +67,7 @@ class PrematchTests(unittest.TestCase):
         self.assertIn(1, selected)
         self.assertNotIn(2, selected)
         self.assertNotIn(50, pool.ids)
+        self.assertEqual(lineup_features(pool, predict_side(pool, None))["MinutesUnavailable"], 90.)
 
 
 if __name__ == "__main__":

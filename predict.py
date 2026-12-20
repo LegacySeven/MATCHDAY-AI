@@ -5,6 +5,7 @@ import logging
 import warnings
 
 from src.data_ingestion import load_all_data, load_recent_matches
+from src.forecast_model import MODEL_PATH
 from src.inference import init_saved_predictor
 logging.basicConfig(level=logging.ERROR)
 warnings.filterwarnings("ignore")
@@ -89,17 +90,24 @@ def main():
     parser.add_argument("--league", default="")
     parser.add_argument("--date", help="Fixture date (YYYY-MM-DD)")
     parser.add_argument("--availability", help="Dated availability CSV using Transfermarkt player IDs")
-    parser.add_argument("--player-model", action="store_true", help="Use the best lineup-aware match model")
+    tier = parser.add_mutually_exclusive_group()
+    tier.add_argument("--player-model", action="store_true", help="Use the best lineup-aware match model")
+    tier.add_argument("--production-model", action="store_true", help="Use the best compact benchmark candidate")
+    parser.add_argument("--model-path", default=MODEL_PATH, help="Load a saved forecast artifact")
     parser.add_argument("--home-available", nargs="+", type=int, help="Only consider these home player IDs")
     parser.add_argument("--away-available", nargs="+", type=int, help="Only consider these away player IDs")
     parser.add_argument("--json", action="store_true", help="Print structured results for a supplied fixture")
     args = parser.parse_args()
+    model_options = dict(
+        availability=args.availability, player_model=args.player_model,
+        production_model=args.production_model, model_path=args.model_path,
+    )
     if bool(args.home) != bool(args.away) or (args.json and not args.home):
         parser.error("Provide both --home and --away for a non-interactive forecast")
     if args.home:
         try:
             predictor = init_saved_predictor(
-                load_recent_matches(load_all_data()), availability=args.availability, player_model=args.player_model
+                load_recent_matches(load_all_data()), **model_options
             )
             forecast = predictor.forecast(
                 args.home, args.away, args.league, args.date,
@@ -133,7 +141,7 @@ def main():
     selected_away = get_user_choice("Select the Away Team:", away_teams)
     
     try:
-        predictor = init_saved_predictor(raw_df, availability=args.availability, player_model=args.player_model)
+        predictor = init_saved_predictor(raw_df, **model_options)
     except FileNotFoundError:
         print("Please run `python main.py` first to train the models.")
         sys.exit(1)

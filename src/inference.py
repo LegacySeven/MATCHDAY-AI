@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from src.config import TARGET_COLUMNS, TARGET_LABELS
-from src.forecast_model import load_forecast, predict_counts
+from src.forecast_model import MODEL_PATH, load_forecast, predict_counts
 from src.lineup import day_number, lineup_features, load_availability, predict_side
 from src.match_history import fixture_day, replay_history
 from src.outcomes import METHODS, OUTCOMES, OutcomeModel, bounded_rho, outcome_picks
@@ -14,7 +14,7 @@ from src.probabilities import coherent_score_grid, get_btts, get_over_under
 
 class MatchPredictor:
     def __init__(self, df, feature_cols, model, model_name="Best", *, archive=None, ranker=None,
-                 outcome=None, trained_through=None):
+                 outcome=None, trained_through=None, production=None):
         self.df = df
         self.feature_cols = feature_cols
         self.model = model
@@ -23,8 +23,9 @@ class MatchPredictor:
         self.ranker = ranker
         self.outcome = outcome or OutcomeModel(METHODS[0])
         self.trained_through = trained_through
+        self.production = production
         self.last_day = df["Date"].max()
-        self.current = replay_history(df, self.last_day + pd.Timedelta(days=1))
+        self.current = replay_history(df, self.last_day + pd.Timedelta(days=1), production=production)
 
     def _resolve_league(self, home, away):
         matches = self.df.loc[
@@ -49,7 +50,7 @@ class MatchPredictor:
             raise ValueError(f"Unknown team in {league}: {', '.join(unknown)}. Use the team name from the dataset.")
         year = day.year - (day.month < 7)
         season = f"{year % 100:02d}{(year + 1) % 100:02d}"
-        history = self.current if day > self.last_day else replay_history(self.df, day)
+        history = self.current if day > self.last_day else replay_history(self.df, day, production=self.production)
         last_used = self.last_day if day > self.last_day else self.df.loc[self.df["Date"] < day, "Date"].max()
         features = history.features(home_team, away_team, league, day, season)
         lineups = {"Home": [], "Away": []}
@@ -79,7 +80,7 @@ class MatchPredictor:
         over, under = get_over_under(grid)
         btts_yes, btts_no = get_btts(grid)
         draw_aware_pick = outcome_picks(probabilities[None, :], self.outcome.draw_ratio)[0]
-        return {
+        result = {
             "predictions": {TARGET_LABELS[target]: round(float(value), 2) for target, value in zip(TARGET_COLUMNS, counts)},
             "predicted_xi": lineups,
             "model": self.model_name,
@@ -92,6 +93,12 @@ class MatchPredictor:
             "model_trained_through": self.trained_through,
             "out_of_sample": day.date().isoformat() > self.trained_through if self.trained_through else None,
         }
+        if self.production is not None:
+            result["event_history_coverage"] = {
+                "xg": features["Pre_XGCoverage"],
+                "set_piece_xg": features["Pre_SetPieceCoverage"],
+            }
+        return result
 
     def predict_fixture(self, home_team, away_team, league="", date=None):
         return self.forecast(home_team, away_team, league, date)["predictions"]
@@ -110,20 +117,27 @@ def init_predictor(enriched_df, elo_engine, feature_cols, model, model_name="Bes
     _predictor = MatchPredictor(enriched_df, feature_cols, model, model_name)
 
 
-def init_saved_predictor(df, *, availability=None, player_model=False):
+def init_saved_predictor(df, *, availability=None, player_model=False, production_model=False, model_path=MODEL_PATH):
     """Load the validation-selected model and lineup ranker."""
     global _predictor
-    bundle = load_forecast()
+    if player_model and production_model:
+        raise ValueError("Choose one forecast model")
+    bundle = load_forecast(model_path)
     archive = bundle["archive"]
     if availability is not None and archive is not None:
         for fixture, statuses in load_availability(availability).items():
             archive.availability.setdefault(fixture, {}).update(statuses)
-    model = bundle.get("player_model") if player_model else bundle
+    model = bundle
+    if player_model:
+        model = bundle.get("player_model")
+    if production_model:
+        model = bundle.get("production_model")
     if model is None:
-        raise ValueError("Train with player data before selecting the lineup-aware model.")
+        raise ValueError("The selected model is missing from this artifact. Train with the corresponding feature tier.")
     _predictor = MatchPredictor(
         df, model["columns"], model["models"], model["name"], archive=archive, ranker=bundle["ranker"],
         outcome=model.get("outcome"), trained_through=bundle.get("trained_through"),
+        production=bundle.get("production_history") if production_model else None,
     )
     return _predictor
 

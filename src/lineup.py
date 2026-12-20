@@ -18,6 +18,7 @@ from src.player_data import ABSENCE_ARCHIVE, ARCHIVE_DIR, match_archive_games, p
 POSITIONS = ("GK", "DEF", "MID", "FWD")
 FEATURES = ("Known", "SquadSize", "PriorStarts", "Continuity", "Age", "LogValue",
             "ValueCoverage", "MinutesLast14", "GoalsAssistsPer90", "KnownOut", "PriorAbsences")
+PRODUCTION_XI_FEATURES = ("MinutesUnavailable", "CoStartRate", "BenchValueGap")
 RANK_FEATURE_COUNT = 17 + 3
 AVAILABILITY_COLUMNS = ["League", "Team", "MatchDate", "AsOf", "PlayerId", "Available"]
 
@@ -92,6 +93,8 @@ class Candidates:
     values: np.ndarray
     unavailable: int
     previous: frozenset
+    unavailable_minutes: float = 0.
+    recent_starters: tuple = ()
 
 
 class PlayerArchive:
@@ -180,11 +183,15 @@ class PlayerArchive:
                 records.setdefault(pid, [])
         ids, positions, values = [], [], []
         known_out = 0
+        unavailable_minutes = 0.
         for pid, games in sorted(records.items()):
+            minutes = sum(g[3] for g in games)
             if statuses.get(pid) is False:
                 known_out += 1
+                unavailable_minutes += min(90, minutes / max(1, len(past)))
                 continue
             if allowed is not None and pid not in allowed:
+                unavailable_minutes += min(90, minutes / max(1, len(past)))
                 continue
             last = games[-1][0] if games else day - 90
             transferred_to = value_before(self.transfers.get(pid), day, club)
@@ -193,10 +200,10 @@ class PlayerArchive:
                 transfer_dates, _ = self.transfers[pid]
                 if transfer_dates[bisect_left(transfer_dates, day) - 1] > last:
                     known_out += 1
+                    unavailable_minutes += min(90, minutes / max(1, len(past)))
                     continue
             role = next((game[1] for game in reversed(games) if game[1]), "")
             starts = sum(g[2] for g in games)
-            minutes = sum(g[3] for g in games)
             ga = sum(g[4] for g in games)
             recent_mins = sum(g[3] for g in games if day - g[0] <= 14)
             age = (day - self.births[pid]) / 365.25 if pid in self.births else 26.
@@ -212,7 +219,10 @@ class PlayerArchive:
                 float(home and pid in previous), (opponent_elo - 1500) / 100 * starts / max(1, len(past)),
                 *(float(reported_absences.get(pid) == kind) for kind in (1, 2, 3)),
             ])
-        return Candidates(ids, positions, np.asarray(values, dtype=np.float32).reshape(-1, RANK_FEATURE_COUNT), known_out, previous)
+        return Candidates(
+            ids, positions, np.asarray(values, dtype=np.float32).reshape(-1, RANK_FEATURE_COUNT),
+            known_out, previous, unavailable_minutes, tuple(recent[d].starters for d in past),
+        )
 
 
 def choose_xi(candidates, scores):
@@ -227,6 +237,7 @@ def choose_xi(candidates, scores):
 
 
 def lineup_features(candidates, selected):
+    co_start, bench_gap = 0., 0.
     if len(selected) < 11:
         stats = [0.] * len(FEATURES)
     else:
@@ -235,7 +246,19 @@ def lineup_features(candidates, selected):
                  matrix[:, 6].mean(), matrix[:, 5].mean(), (matrix[:, 5] > 0).mean(),
                  matrix[:, 4].mean(), matrix[:, 8].mean(), candidates.unavailable,
                  candidates.values[:, -3:].sum()]
-    return dict(zip(FEATURES, stats))
+        chosen = {candidates.ids[index] for index in selected}
+        shared = [len(chosen & starters) for starters in candidates.recent_starters]
+        if shared:
+            co_start = sum(count * (count - 1) for count in shared) / (110 * len(shared))
+        selected_indices = set(selected)
+        bench = sorted((v[5] for index, v in enumerate(candidates.values)
+                        if index not in selected_indices and v[5] > 0), reverse=True)[:5]
+        starter_values = matrix[matrix[:, 5] > 0, 5]
+        if bench and len(starter_values):
+            bench_gap = starter_values.mean() - np.mean(bench)
+    return dict(zip(
+        FEATURES + PRODUCTION_XI_FEATURES, stats + [candidates.unavailable_minutes, co_start, bench_gap],
+    ))
 
 
 def predict_side(candidates, ranker):
@@ -261,7 +284,8 @@ def build_player_features(matches, archive, test_cutoff):
             sides.append((pool, actual.starters if actual else None))
         examples.append(sides)
 
-    columns = [f"{side}_XI_{name}" for side in ("Home", "Away") for name in FEATURES]
+    feature_count = len(FEATURES + PRODUCTION_XI_FEATURES)
+    columns = [f"{side}_XI_{name}" for side in ("Home", "Away") for name in FEATURES + PRODUCTION_XI_FEATURES]
     values = np.zeros((len(matches), len(columns)), dtype=np.float32)
     # Fixed calendar cutoffs also handle the overlapping 2019/20 and 2020/21 schedules.
     blocks = matches["Date"].dt.year.to_numpy() - (matches["Date"].dt.month.to_numpy() < 7)
@@ -283,13 +307,14 @@ def build_player_features(matches, archive, test_cutoff):
             scores = iter(np.split(ranker.predict_proba(batch)[:, 1], boundaries))
         for idx in indices:
             for n, (pool, actual) in enumerate(examples[idx]):
+                offset = n * feature_count
                 if not pool.ids:
+                    values[idx, offset:offset + feature_count] = list(lineup_features(pool, []).values())
                     if actual and test_rows[idx]:
                         report["observed"].append(0)
                     continue
                 selected = choose_xi(pool, next(scores)) if scores is not None else predict_side(pool, None)
-                offset = n * len(FEATURES)
-                values[idx, offset:offset + len(FEATURES)] = list(lineup_features(pool, selected).values())
+                values[idx, offset:offset + feature_count] = list(lineup_features(pool, selected).values())
                 if actual and test_rows[idx]:
                     report["observed"].append(1)
                     chosen = set(pool.ids[i] for i in selected)

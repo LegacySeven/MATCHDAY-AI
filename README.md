@@ -53,6 +53,38 @@ The lineup-aware Poisson run selected the blend on 2023/24. The comparison below
 
 The blend's highest-probability picks were 52.3% and 51.3% accurate. The draw-aware picks were 49.5% and 47.6% accurate, respectively. The lineup and count forecasts use the same fitted models under either pick rule.
 
+## Benchmark compact pre-match features
+
+The experimental tier compares three feature groups against the existing models on the same fixtures. It selects the best compact candidate by validation 1X2 log loss before scoring the holdouts.
+
+| Group | Inputs |
+| --- | --- |
+| Compact prior-day | Elo, shrunk scoring and conceding rates, home-venue prior, rest difference, 14-day and 15–21-day match load, recent cup difference, prior-day season points per game, and travel distance |
+| Compact with xG | Prior-day inputs plus shrunk xG and non-penalty set-piece xG matchup rates and recent coverage. Team rates borrow from the competition's history available on that date. |
+| Compact with projected squad | Adds expected minutes lost from recent unavailable players, projected-XI co-start frequency, and the market-value gap between starters and available substitutes |
+
+Understat coverage is limited to the five leagues and seasons present in the archive. A missing shot map contributes no set-piece observation. Recent team history uses a 12-match, 180-day window, so stale or missing xG falls back to the competition prior and is reflected in the coverage fields. The date-level backtest admits a completed match's events on the following day. The downloaded archive is a historical release, so this test does not establish the exact publication time of later vendor revisions. [Understat fixture and shot archive via xGTables](https://www.xgtables.io/understat-data/)
+
+The following commands download the historical event files and write the comparison to an isolated artifact:
+
+```powershell
+.\.venv-matchday\Scripts\python.exe -m src.event_history
+.\run.cmd Train --fast --production --local-player-data --output-dir data/processed/production-benchmark
+.\run.cmd Predict --model-path data/processed/production-benchmark/match_forecast.pkl --production-model --home Arsenal --away Chelsea --league EPL --date 2025-03-16
+```
+
+Use `--local-player-data` with an existing Transfermarkt cache. Omit it on the first run to download the player archive. The report includes log loss, Brier, ranked probability score and xG coverage comparisons. The normal CLI and dashboard continue to use the primary artifact.
+
+| Candidate inputs | Data needed to make them eligible for a future benchmark |
+| --- | --- |
+| Confirmed XI, formation, referee and late scratches | Fixture-level announcements with a verified publication timestamp and prediction cutoff |
+| Goalkeeper post-shot xG saved | Post-shot xG and keeper minutes from the same provider, with prior-match coverage |
+| Pressing, flank and aerial matchups | Stable historical event or tracking data and positional assignments available by the forecast cutoff |
+| Stakes, new-manager effects and international load | Point-in-time competition rules and standings, dated manager announcements, and player-level international appearances |
+| Extreme weather, pitch, altitude and time-zone changes | Archived pre-kickoff forecasts and effective-dated venue attributes |
+
+Same-match results, final xG, possession, cards and stoppage time enter historical tables only after play. Raw finishing residuals, woodwork and deflections are outside the mean forecast. The existing draw calibration is evaluated independently for the compact candidate.
+
 ## Forecast a fixture
 
 ```bash

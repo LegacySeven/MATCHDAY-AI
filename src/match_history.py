@@ -9,6 +9,7 @@ import pandas as pd
 from src.config import DEFAULT_REST_DAYS, HOME_ADVANTAGE, INITIAL_ELO, K_FACTOR, LEAGUE_CODES
 from src.elo import EloEngine
 from src.geography import calculate_travel_distance
+from src.production_features import ProductionHistory
 
 VENUE_STATS = ("GF", "GA", "SoT_For", "SoT_Against", "Corners_For", "Corners_Against", "PPG")
 RECENT_STATS = VENUE_STATS + ("Shots_For", "Shots_Against", "Fouls", "Cards", "Opp_Elo")
@@ -25,13 +26,14 @@ def mean_stat(records, stat):
 
 
 class MatchHistory:
-    def __init__(self):
+    def __init__(self, production=None):
         self.elo = EloEngine(k=K_FACTOR, home_adv=HOME_ADVANTAGE, initial=INITIAL_ELO)
         self.recent = defaultdict(lambda: deque(maxlen=10))
         self.venue = defaultdict(lambda: deque(maxlen=5))
         self.h2h = defaultdict(lambda: deque(maxlen=10))
         self.season = defaultdict(lambda: [0, 0, 0])
         self.travel = {}
+        self.production = ProductionHistory(*production) if production is not None else None
 
     def features(self, home, away, league, date, season):
         day = fixture_day(date)
@@ -74,6 +76,8 @@ class MatchHistory:
         features["Travel_Known"] = float(isfinite(distance))
         for known_league, code in LEAGUE_CODES.items():
             features[f"League_{code}"] = float(league == known_league)
+        if self.production is not None:
+            features.update(self.production.features(home, away, league, day, features))
         return features
 
     def observe_day(self, rows):
@@ -108,11 +112,13 @@ class MatchHistory:
             table[1] += gf - ga
             table[2] += 1
         self.h2h[frozenset((row.HomeTeam, row.AwayTeam))].append((row.HomeTeam, row.FTHG, row.FTAG))
+        if self.production is not None:
+            self.production.observe(row)
 
 
-def build_match_features(df):
+def build_match_features(df, *, production=None):
     ordered = df.sort_values(["Date", "League", "HomeTeam", "AwayTeam"]).reset_index(drop=True)
-    history = MatchHistory()
+    history = MatchHistory(production)
     records = []
     for date, block in ordered.groupby("Date", sort=False):
         rows = list(block.itertuples(index=False))
@@ -122,8 +128,8 @@ def build_match_features(df):
     return pd.concat([ordered, features], axis=1), history, features.columns.tolist()
 
 
-def replay_history(df, before):
-    history = MatchHistory()
+def replay_history(df, before, *, production=None):
+    history = MatchHistory(production)
     past = df.loc[df["Date"] < fixture_day(before)]
     for _, block in past.groupby("Date", sort=True):
         history.observe_day(list(block.itertuples(index=False)))

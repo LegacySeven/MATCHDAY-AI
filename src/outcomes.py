@@ -61,10 +61,13 @@ def direct_inputs(X, columns):
     """Include explicitly symmetric indicators of a close matchup."""
     index = {column: idx for idx, column in enumerate(columns)}
     balanced_elo = np.abs(X[:, index["Elo_Diff"]] + HOME_ADVANTAGE)
-    goal_difference = np.abs(
-        X[:, index["Home_GF_roll5"]] + X[:, index["Away_GA_roll5"]]
-        - X[:, index["Away_GF_roll5"]] - X[:, index["Home_GA_roll5"]]
-    )
+    if "Pre_HomeGoalStrength" in index:
+        goal_difference = np.abs(X[:, index["Pre_HomeGoalStrength"]] - X[:, index["Pre_AwayGoalStrength"]])
+    else:
+        goal_difference = np.abs(
+            X[:, index["Home_GF_roll5"]] + X[:, index["Away_GA_roll5"]]
+            - X[:, index["Away_GF_roll5"]] - X[:, index["Home_GA_roll5"]]
+        )
     return np.column_stack((X, balanced_elo, goal_difference))
 
 
@@ -126,9 +129,11 @@ def outcome_metrics(labels, probabilities, draw_ratio=1.):
     )
     draw_actual = labels == 1
     frequency = float(draw_actual.mean())
+    errors = probabilities - np.eye(3)[labels]
     return {
         "outcome_log_loss": log_loss(labels, probabilities, labels=[0, 1, 2]),
-        "outcome_brier": float(np.mean(np.sum((probabilities - np.eye(3)[labels]) ** 2, axis=1))),
+        "outcome_brier": float(np.mean(np.sum(errors ** 2, axis=1))),
+        "outcome_rps": float(np.mean(np.cumsum(errors, axis=1)[:, :2] ** 2)),
         "outcome_accuracy": accuracy_score(labels, picks),
         "outcome_argmax_accuracy": accuracy_score(labels, probabilities.argmax(axis=1)),
         "outcome_macro_precision": float(precision.mean()),

@@ -135,7 +135,7 @@ def backtest_outcomes(candidate, train_frame, validation_frame, test_frames):
     return report
 
 
-def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, later, *, fast=False):
+def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, later, *, fast=False, production_sets=None):
     original = original_inputs(team_cols)
     training = frame.loc[train | validation]
     validation_frame = frame.loc[validation]
@@ -149,6 +149,9 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
     }
     if player_cols and frame.loc[train, ["Home_XI_Known", "Away_XI_Known"]].to_numpy().any():
         variants["Team and predicted XI"] = team_cols + player_cols
+    production_sets = production_sets or {}
+    variants.update(production_sets)
+    xg_history = test_frame.get("Pre_XGCoverage")
     both_xi = (test_frame["Home_XI_Known"] == 1) & (test_frame["Away_XI_Known"] == 1) if player_cols else None
     starting = training[TARGET_COLUMNS].mean().to_numpy()
     report = {
@@ -164,6 +167,8 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
     best_validation = np.inf
     player_model = None
     best_player_validation = np.inf
+    production_model = None
+    best_production_validation = np.inf
     for name, columns in variants.items():
         for kind in (("Poisson",) if fast else ("Poisson", "Boosted Poisson")):
             label = f"{name} / {kind}"
@@ -176,6 +181,10 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
             metrics = {"validation": scores, "test": forecast_metrics(test_frame, predictions)}
             if both_xi is not None and both_xi.any():
                 metrics["test_both_xi"] = forecast_metrics(test_frame.loc[both_xi], predictions[both_xi.to_numpy()])
+            if xg_history is not None:
+                for cohort, mask in (("with_xg_history", xg_history.gt(0)), ("without_xg_history", xg_history.eq(0))):
+                    if mask.any():
+                        metrics[cohort] = forecast_metrics(test_frame.loc[mask], predictions[mask.to_numpy()])
             if not later_frame.empty:
                 metrics["later_test"] = forecast_metrics(
                     later_frame, predict_counts(fitted, later_frame[columns].to_numpy(np.float32))
@@ -185,17 +194,25 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
                         label, scores["mean_mae"], metrics["test"]["mean_mae"], metrics["test"]["outcome_log_loss"])
             candidate = {"name": label, "columns": columns, "models": fitted, "kind": kind,
                          "validation_counts": validation_counts}
-            if scores["mean_mae"] < best_validation:
+            if name not in production_sets and scores["mean_mae"] < best_validation:
                 best_validation = scores["mean_mae"]
                 champion = candidate
             if name == "Team and predicted XI" and scores["mean_mae"] < best_player_validation:
                 best_player_validation = scores["mean_mae"]
                 player_model = candidate
+            if name in production_sets and scores["outcome_log_loss"] < best_production_validation:
+                best_production_validation = scores["outcome_log_loss"]
+                production_model = candidate
     test_frames = {"test": test_frame, "later_test": later_frame}
     report["outcomes"] = backtest_outcomes(champion, frame.loc[train], validation_frame, test_frames)
     if player_model is not None and player_model is not champion:
         report["player_model_outcomes"] = backtest_outcomes(player_model, frame.loc[train], validation_frame, test_frames)
-    champion = {**champion, "player_model": player_model}
+    if production_model is not None:
+        report["production_model"] = production_model["name"]
+        report["production_outcomes"] = backtest_outcomes(
+            production_model, frame.loc[train], validation_frame, test_frames
+        )
+    champion = {**champion, "player_model": player_model, "production_model": production_model}
     report["selected_model"] = champion["name"]
     return champion, report
 
@@ -212,6 +229,6 @@ def save_forecast(bundle, report, *, model_path=MODEL_PATH, report_path=REPORT_P
             temp.unlink(missing_ok=True)
 
 
-def load_forecast():
-    with MODEL_PATH.open("rb") as handle:
+def load_forecast(path=MODEL_PATH):
+    with Path(path).open("rb") as handle:
         return pickle.load(handle)
