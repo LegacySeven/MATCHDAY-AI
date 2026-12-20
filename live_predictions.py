@@ -8,7 +8,7 @@ Full flow:
   4. Pull today's upcoming fixtures
   5. Map team names (fuzzy matching)
   6. Forecast using the validation-selected model
-  7. Convert to Poisson probabilities
+  7. Read calibrated probabilities from the forecast
   8. Compare against de-vigged bookmaker odds
   9. Write ranked value-bet report
 """
@@ -16,6 +16,7 @@ Full flow:
 import json
 import logging
 import os
+from math import isfinite
 
 from src.data_ingestion import load_all_data, load_recent_matches
 from src.api_sync import sync_recent_fixtures
@@ -23,7 +24,6 @@ from src.inference import init_saved_predictor
 from src.api_football import get_fixtures_today, get_odds_for_fixture, ODDS_LEAGUE_IDS
 from src.name_matching import match_team_name
 from src.devig import average_bookmaker_probs
-from src.probabilities import compute_poisson_grid, get_match_odds, get_over_under, get_btts
 
 logger = logging.getLogger(__name__)
 OUTPUT_PATH = "data/processed/value_bets_today.json"
@@ -38,8 +38,11 @@ def _extract_market_odds(bookmakers, market_name, outcome_names):
         for bet in bm.get("bets", []):
             if bet["name"] != market_name:
                 continue
-            odds = {v["value"]: float(v["odd"]) for v in bet["values"] if v["value"] in outcome_names}
-            if len(odds) == len(outcome_names):
+            try:
+                odds = {v["value"]: float(v["odd"]) for v in bet["values"] if v["value"] in outcome_names}
+            except (KeyError, TypeError, ValueError):
+                continue
+            if set(odds) == set(outcome_names) and all(isfinite(value) and value > 1 for value in odds.values()):
                 results.append(odds)
     return results
 
@@ -76,6 +79,8 @@ def generate_value_bets() -> list:
         logger.info("%s: %d fixtures today", league_name, len(fixtures))
 
         for fx in fixtures:
+            if fx["fixture"].get("status", {}).get("short") != "NS":
+                continue
             api_home = fx["teams"]["home"]["name"]
             api_away = fx["teams"]["away"]["name"]
             fixture_id = fx["fixture"]["id"]
@@ -86,11 +91,10 @@ def generate_value_bets() -> list:
                 logger.warning("Skipping %s vs %s — no confident name match", api_home, api_away)
                 continue
 
-            preds = predictor.predict_fixture(home, away, league_name, fx["fixture"].get("date"))
-            grid = compute_poisson_grid(preds["Home Goals"], preds["Away Goals"])
-            model_hw, model_d, model_aw = get_match_odds(grid)
-            model_over, model_under = get_over_under(grid, 2.5)
-            model_btts_yes, model_btts_no = get_btts(grid)
+            forecast = predictor.forecast(home, away, league_name, fx["fixture"].get("date"))
+            probabilities = forecast["outcome_probabilities"]
+            model_hw, model_d, model_aw = (probabilities[key] for key in ("home", "draw", "away"))
+            markets = forecast["markets"]
 
             bookmakers = get_odds_for_fixture(fixture_id)
             if not bookmakers:
@@ -111,14 +115,14 @@ def generate_value_bets() -> list:
             ou_odds = _extract_market_odds(bookmakers, "Goals Over/Under", ["Over 2.5", "Under 2.5"])
             if ou_odds:
                 market_ou = average_bookmaker_probs(ou_odds)
-                edges["Over 2.5"] = model_over - market_ou.get("Over 2.5", 0)
-                edges["Under 2.5"] = model_under - market_ou.get("Under 2.5", 0)
+                edges["Over 2.5"] = markets["over_2_5"] - market_ou.get("Over 2.5", 0)
+                edges["Under 2.5"] = markets["under_2_5"] - market_ou.get("Under 2.5", 0)
 
             btts_odds = _extract_market_odds(bookmakers, "Both Teams Score", ["Yes", "No"])
             if btts_odds:
                 market_btts = average_bookmaker_probs(btts_odds)
-                edges["BTTS Yes"] = model_btts_yes - market_btts.get("Yes", 0)
-                edges["BTTS No"] = model_btts_no - market_btts.get("No", 0)
+                edges["BTTS Yes"] = markets["btts_yes"] - market_btts.get("Yes", 0)
+                edges["BTTS No"] = markets["btts_no"] - market_btts.get("No", 0)
 
             best_bet = max(edges, key=edges.get)
             report.append({

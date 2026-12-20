@@ -7,7 +7,6 @@ warnings.filterwarnings('ignore')
 
 from src.data_ingestion import load_all_data, load_recent_matches
 from src.inference import init_saved_predictor
-from src.probabilities import compute_poisson_grid, get_match_odds, get_over_under, get_btts
 
 st.set_page_config(page_title="Football Predictor AI", layout="wide")
 
@@ -76,33 +75,34 @@ with tab_predict:
                 
                 st.divider()
                 
-                # Poisson probabilities
-                grid = compute_poisson_grid(home_goals, away_goals)
-                hw, d, aw = get_match_odds(grid)
-                over25, under25 = get_over_under(grid, 2.5)
-                btts_yes, btts_no = get_btts(grid)
-                
-                st.subheader("Betting Markets")
+                probabilities = forecast["outcome_probabilities"]
+                markets = forecast["markets"]
+                st.subheader("Match outcome")
+                st.write(f"Model pick · **{forecast['outcome_pick'].title()}**")
+                if forecast["draw_aware_pick"] != forecast["outcome_pick"]:
+                    st.caption(f"Draw-aware pick · {forecast['draw_aware_pick'].title()}")
+                if forecast["out_of_sample"] is False:
+                    st.info(f"The model was trained through {forecast['model_trained_through']}.")
                 
                 m1, m2, m3 = st.columns(3)
                 with m1:
-                    st.markdown(f"**Home Win:** {hw*100:.1f}%")
+                    st.metric("Home win", f"{probabilities['home']:.1%}")
                 with m2:
-                    st.markdown(f"**Draw:** {d*100:.1f}%")
+                    st.metric("Draw", f"{probabilities['draw']:.1%}")
                 with m3:
-                    st.markdown(f"**Away Win:** {aw*100:.1f}%")
+                    st.metric("Away win", f"{probabilities['away']:.1%}")
                     
                 st.divider()
                 
                 c1, c2 = st.columns(2)
                 with c1:
                     st.markdown("### Goals Market")
-                    st.write(f"**Over 2.5 Goals:** {over25*100:.1f}%")
-                    st.write(f"**Under 2.5 Goals:** {under25*100:.1f}%")
+                    st.write(f"**Over 2.5 Goals** {markets['over_2_5']:.1%}")
+                    st.write(f"**Under 2.5 Goals** {markets['under_2_5']:.1%}")
                 with c2:
                     st.markdown("### BTTS Market")
-                    st.write(f"**Both Teams to Score (Yes):** {btts_yes*100:.1f}%")
-                    st.write(f"**Both Teams to Score (No):** {btts_no*100:.1f}%")
+                    st.write(f"**Both Teams to Score (Yes)** {markets['btts_yes']:.1%}")
+                    st.write(f"**Both Teams to Score (No)** {markets['btts_no']:.1%}")
                     
                 # Radar Chart
                 st.subheader("Team Matchup Profile")
@@ -133,7 +133,7 @@ with tab_predict:
                   showlegend=True
                 )
                 
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, width="stretch")
 
 # ── Tab 2: Live Value Bets ────────────────────────────────────────────
 with tab_value:
@@ -152,7 +152,6 @@ with tab_value:
             df_vb = pd.DataFrame(report)
             df_vb["edge_pct"] = (df_vb["best_edge"] * 100).round(1)
             st.dataframe(
-                df_vb[["league", "fixture", "kickoff", "best_bet", "edge_pct"]]
-                  .style.background_gradient(subset=["edge_pct"], cmap="Greens"),
+                df_vb[["league", "fixture", "kickoff", "best_bet", "edge_pct"]],
                 use_container_width=True,
             )

@@ -1,6 +1,9 @@
 import math
 from typing import Tuple, List
 
+import numpy as np
+from scipy.stats import poisson
+
 def poisson_prob(lam: float, k: int) -> float:
     """Calculates the Poisson probability of exactly k events given a rate of lam."""
     # Handle negative lambdas gracefully just in case model predicts slightly negative
@@ -53,3 +56,18 @@ def get_btts(grid: List[List[float]]) -> Tuple[float, float]:
             else:
                 btts_no += prob
     return btts_yes, btts_no
+
+
+def coherent_score_grid(home, away, outcome_probabilities, rho=0.):
+    """Preserve relative score probabilities within each calibrated outcome."""
+    rates = np.asarray([home, away], dtype=float).clip(min=.01)
+    largest = float(rates.max())
+    limit = max(10, math.ceil(largest + 8 * math.sqrt(largest) + 6))
+    scores = np.arange(limit + 1)
+    grid = np.outer(poisson.pmf(scores, rates[0]), poisson.pmf(scores, rates[1]))
+    delta = rho * grid[1, 1]
+    grid[:2, :2] += np.array([[-delta, delta], [delta, -delta]])
+    difference = scores[:, None] - scores
+    for target, mask in zip(outcome_probabilities, (difference > 0, difference == 0, difference < 0)):
+        grid[mask] *= target / grid[mask].sum()
+    return grid

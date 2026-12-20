@@ -51,7 +51,7 @@ def train(args):
         matches = pd.concat([matches, player_features], axis=1)
 
     later = matches["Season"].eq(recent_holdout) & matches["Date"].gt(matches.loc[test, "Date"].max())
-    bundle, report = fit_and_backtest(matches, train, validation, test, team_columns, player_columns, later)
+    bundle, report = fit_and_backtest(matches, train, validation, test, team_columns, player_columns, later, fast=args.fast)
     report.update(validation_season=validation_season, test_season=TEST_SEASON, starting_xi=lineup_metrics)
     if later.any():
         report["later_test_season"] = recent_holdout
@@ -63,8 +63,12 @@ def train(args):
             for season, group in raw.groupby("Season")
         },
     }
-    bundle.update(ranker=ranker, archive=archive, format_version=1)
-    save_forecast(bundle, report)
+    trained_through = matches.loc[train | validation, "Date"].max().date().isoformat()
+    report["trained_through"] = trained_through
+    bundle.update(ranker=ranker, archive=archive, format_version=2, trained_through=trained_through)
+    model_path = args.output_dir / MODEL_PATH.name if args.output_dir else MODEL_PATH
+    report_path = args.output_dir / REPORT_PATH.name if args.output_dir else REPORT_PATH
+    save_forecast(bundle, report, model_path=model_path, report_path=report_path)
     print(tabulate(
         [(name, row["test"]["mean_mae"], row["test"]["goal_mae"], row["test"]["outcome_log_loss"],
           row["test"]["outcome_accuracy"], row["test"]["outcome_macro_precision"])
@@ -73,7 +77,18 @@ def train(args):
         floatfmt=".4f",
     ))
     print(f"Selected on {validation_season}: {bundle['name']}")
-    print(f"Model: {MODEL_PATH}\nReport: {REPORT_PATH}")
+    outcome_report = report["outcomes"]
+    print(f"Outcome model: {outcome_report['selected_method']}  |  Draw pick ratio: {outcome_report['draw_pick_ratio']:.2f}")
+    outcome_rows = []
+    for split, season in (("test", TEST_SEASON), ("later_test", recent_holdout)):
+        for label, metrics in outcome_report.get(split, {}).items():
+            outcome_rows.append((
+                season, label.replace("_", " "), metrics["outcome_log_loss"],
+                metrics["outcome_accuracy"], metrics["outcome_precision"]["draw"],
+                metrics["outcome_recall"]["draw"],
+            ))
+    print(tabulate(outcome_rows, headers=("Season", "Outcome method", "Log loss", "Accuracy", "Draw precision", "Draw recall"), floatfmt=".4f"))
+    print(f"Model: {model_path}\nReport: {report_path}")
 
 
 def main():
@@ -84,6 +99,8 @@ def main():
     parser.add_argument("--availability", type=Path, help="Optional dated player availability CSV")
     parser.add_argument("--absence-data", type=Path, default=ABSENCE_ARCHIVE, help="Historical matchday absence ZIP")
     parser.add_argument("--threads", type=int, default=4, help="Native computation threads")
+    parser.add_argument("--fast", action="store_true", help="Compare feature sets using linear count models only")
+    parser.add_argument("--output-dir", type=Path, help="Save an experiment without replacing the default forecast")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with threadpool_limits(limits=args.threads):

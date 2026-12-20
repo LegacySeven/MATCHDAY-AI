@@ -9,15 +9,20 @@ from src.config import TARGET_COLUMNS, TARGET_LABELS
 from src.forecast_model import load_forecast, predict_counts
 from src.lineup import day_number, lineup_features, load_availability, predict_side
 from src.match_history import fixture_day, replay_history
+from src.outcomes import METHODS, OUTCOMES, OutcomeModel, bounded_rho, outcome_picks
+from src.probabilities import coherent_score_grid, get_btts, get_over_under
 
 class MatchPredictor:
-    def __init__(self, df, feature_cols, model, model_name="Best", *, archive=None, ranker=None):
+    def __init__(self, df, feature_cols, model, model_name="Best", *, archive=None, ranker=None,
+                 outcome=None, trained_through=None):
         self.df = df
         self.feature_cols = feature_cols
         self.model = model
         self.model_name = model_name
         self.archive = archive
         self.ranker = ranker
+        self.outcome = outcome or OutcomeModel(METHODS[0])
+        self.trained_through = trained_through
         self.last_day = df["Date"].max()
         self.current = replay_history(df, self.last_day + pd.Timedelta(days=1))
 
@@ -36,6 +41,12 @@ class MatchPredictor:
             raise ValueError("Home and away teams must differ")
         day = fixture_day(pd.Timestamp.now() if date is None else date)
         league = league or self._resolve_league(home_team, away_team)
+        if not league:
+            raise ValueError("Select two known teams from the same supported league")
+        known_teams = self.get_known_teams(league)
+        unknown = [name for name in (home_team, away_team) if name not in known_teams]
+        if unknown:
+            raise ValueError(f"Unknown team in {league}: {', '.join(unknown)}. Use the team name from the dataset.")
         year = day.year - (day.month < 7)
         season = f"{year % 100:02d}{(year + 1) % 100:02d}"
         history = self.current if day > self.last_day else replay_history(self.df, day)
@@ -62,11 +73,24 @@ class MatchPredictor:
             counts = predict_counts(self.model, X)[0]
         else:
             counts = np.asarray(self.model.predict(X)).reshape(-1).clip(min=.01)
+        probabilities = self.outcome.probabilities(counts[None, :], X, self.feature_cols)[0]
+        rho = float(bounded_rho(counts[0], counts[1], self.outcome.rho))
+        grid = coherent_score_grid(counts[0], counts[1], probabilities, rho)
+        over, under = get_over_under(grid)
+        btts_yes, btts_no = get_btts(grid)
+        draw_aware_pick = outcome_picks(probabilities[None, :], self.outcome.draw_ratio)[0]
         return {
             "predictions": {TARGET_LABELS[target]: round(float(value), 2) for target, value in zip(TARGET_COLUMNS, counts)},
             "predicted_xi": lineups,
             "model": self.model_name,
+            "outcome_model": self.outcome.method,
+            "outcome_probabilities": dict(zip(OUTCOMES, probabilities.tolist())),
+            "outcome_pick": OUTCOMES[probabilities.argmax()],
+            "draw_aware_pick": OUTCOMES[draw_aware_pick],
+            "markets": {"over_2_5": over, "under_2_5": under, "btts_yes": btts_yes, "btts_no": btts_no},
             "history_through": last_used.date().isoformat() if pd.notna(last_used) else None,
+            "model_trained_through": self.trained_through,
+            "out_of_sample": day.date().isoformat() > self.trained_through if self.trained_through else None,
         }
 
     def predict_fixture(self, home_team, away_team, league="", date=None):
@@ -98,7 +122,8 @@ def init_saved_predictor(df, *, availability=None, player_model=False):
     if model is None:
         raise ValueError("Train with player data before selecting the lineup-aware model.")
     _predictor = MatchPredictor(
-        df, model["columns"], model["models"], model["name"], archive=archive, ranker=bundle["ranker"]
+        df, model["columns"], model["models"], model["name"], archive=archive, ranker=bundle["ranker"],
+        outcome=model.get("outcome"), trained_through=bundle.get("trained_through"),
     )
     return _predictor
 

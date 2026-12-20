@@ -6,7 +6,6 @@ import warnings
 
 from src.data_ingestion import load_all_data, load_recent_matches
 from src.inference import init_saved_predictor
-from src.probabilities import compute_poisson_grid, get_match_odds, get_over_under, get_btts
 logging.basicConfig(level=logging.ERROR)
 warnings.filterwarnings("ignore")
 
@@ -98,13 +97,19 @@ def main():
     if bool(args.home) != bool(args.away) or (args.json and not args.home):
         parser.error("Provide both --home and --away for a non-interactive forecast")
     if args.home:
-        predictor = init_saved_predictor(
-            load_recent_matches(load_all_data()), availability=args.availability, player_model=args.player_model
-        )
-        forecast = predictor.forecast(
-            args.home, args.away, args.league, args.date,
-            available={"Home": args.home_available, "Away": args.away_available},
-        )
+        try:
+            predictor = init_saved_predictor(
+                load_recent_matches(load_all_data()), availability=args.availability, player_model=args.player_model
+            )
+            forecast = predictor.forecast(
+                args.home, args.away, args.league, args.date,
+                available={"Home": args.home_available, "Away": args.away_available},
+            )
+        except FileNotFoundError as exc:
+            print(f"{exc}. Run python main.py to create the forecast model.", file=sys.stderr)
+            sys.exit(1)
+        except ValueError as exc:
+            parser.error(str(exc))
         print(json.dumps(forecast, ensure_ascii=False, indent=2))
         return
     print("Fetching latest data to build the menu...")
@@ -148,21 +153,18 @@ def main():
                 print(f"\n  {side} projected XI ({len(players)}/11)")
                 print("    " + ", ".join(player["name"] for player in players))
         
-        # Calculate Betting Probabilities
-        home_goals_pred = preds.get("Home Goals", 0)
-        away_goals_pred = preds.get("Away Goals", 0)
-        
-        grid = compute_poisson_grid(home_goals_pred, away_goals_pred)
-        hw, d, aw = get_match_odds(grid)
-        over25, under25 = get_over_under(grid, 2.5)
-        btts_yes, btts_no = get_btts(grid)
+        probabilities = forecast["outcome_probabilities"]
+        markets = forecast["markets"]
 
         print(f"\n{'-' * 55}")
-        print("  Match Odds:")
-        print(f"    Home Win: {hw*100:>5.1f}%  |  Draw: {d*100:>5.1f}%  |  Away Win: {aw*100:>5.1f}%")
-        print("\n  Markets:")
-        print(f"    Over 2.5 Goals: {over25*100:>5.1f}%   |  Under 2.5 Goals: {under25*100:>5.1f}%")
-        print(f"    BTTS (Yes):     {btts_yes*100:>5.1f}%   |  BTTS (No):       {btts_no*100:>5.1f}%")
+        print(f"  Model pick {forecast['outcome_pick'].title()}")
+        if forecast["draw_aware_pick"] != forecast["outcome_pick"]:
+            print(f"  Draw-aware pick {forecast['draw_aware_pick'].title()}")
+        print(f"    Home win {probabilities['home']:.1%}  |  Draw {probabilities['draw']:.1%}  |  Away win {probabilities['away']:.1%}")
+        print(f"    Over 2.5 {markets['over_2_5']:.1%}  |  Under 2.5 {markets['under_2_5']:.1%}")
+        print(f"    Both teams to score {markets['btts_yes']:.1%}")
+        if forecast["out_of_sample"] is False:
+            print(f"  The model was trained through {forecast['model_trained_through']}.")
         print(f"{'=' * 55}\n")
     except Exception as exc:
         print(f"\nPrediction failed: {exc}")

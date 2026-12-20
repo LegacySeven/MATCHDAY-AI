@@ -7,15 +7,19 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import numpy as np
+import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import PoissonRegressor
-from sklearn.metrics import accuracy_score, log_loss, mean_absolute_error, precision_score
+from sklearn.metrics import mean_absolute_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from src.config import DATA_PROCESSED_DIR, MODEL_DIR, RANDOM_STATE, TARGET_COLUMNS
 from src.match_history import VENUE_STATS
-from src.probabilities import compute_poisson_grid, get_match_odds
+from src.outcomes import (
+    METHODS, OutcomeModel, choose_draw_ratio, fit_direct, fit_draw_correction,
+    outcome_labels, outcome_metrics, poisson_probabilities,
+)
 
 logger = logging.getLogger(__name__)
 MODEL_PATH = Path(MODEL_DIR) / "match_forecast.pkl"
@@ -34,10 +38,10 @@ def original_inputs(columns):
     ]
 
 
-def fit_counts(frame, columns, kind):
+def fit_counts(frame, columns, kind, targets=TARGET_COLUMNS):
     models = []
     X = frame[columns].to_numpy(np.float32)
-    for target in TARGET_COLUMNS:
+    for target in targets:
         y = frame[target].to_numpy(dtype=float, na_value=np.nan)
         known = np.isfinite(y)
         if not known.any():
@@ -67,25 +71,71 @@ def forecast_metrics(frame, predictions):
         n_targets[target] = int(observed.sum())
         if observed.any():
             per_target[target] = mean_absolute_error(actual[observed, idx], predictions[observed, idx])
-    labels = frame["FTR"].map({"H": 0, "D": 1, "A": 2}).to_numpy()
-    probs = np.array([get_match_odds(compute_poisson_grid(home, away)) for home, away in predictions[:, :2]])
-    probs /= probs.sum(axis=1, keepdims=True)
-    outcomes = probs.argmax(axis=1)
     return {
         "matches": len(frame), "targets_observed": n_targets, "target_mae": per_target,
         "mean_mae": float(np.mean(list(per_target.values()))),
         "goal_mae": float(np.mean([per_target["FTHG"], per_target["FTAG"]])),
-        "outcome_log_loss": log_loss(labels, probs, labels=[0, 1, 2]),
-        "outcome_brier": float(np.mean(np.sum((probs - np.eye(3)[labels]) ** 2, axis=1))),
-        "outcome_accuracy": accuracy_score(labels, outcomes),
-        "outcome_macro_precision": precision_score(labels, outcomes, labels=[0, 1, 2], average="macro", zero_division=0),
-        "outcome_precision": dict(zip(("home", "draw", "away"), precision_score(
-            labels, outcomes, labels=[0, 1, 2], average=None, zero_division=0
-        ).tolist())),
+        **outcome_metrics(outcome_labels(frame), poisson_probabilities(predictions)),
     }
 
 
-def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, later):
+def backtest_outcomes(candidate, train_frame, validation_frame, test_frames):
+    columns = candidate["columns"]
+    validation_counts = candidate.pop("validation_counts")
+    logger.info("Calibrating outcome probabilities for %s", candidate["name"])
+    validation_X = validation_frame[columns].to_numpy(np.float32)
+    validation_labels = outcome_labels(validation_frame)
+    calibration_season = train_frame.iloc[-1]["Season"]
+    calibration = train_frame.loc[train_frame["Season"] == calibration_season]
+    earlier = train_frame.loc[train_frame["Date"] < calibration["Date"].min()]
+    score_cols = TARGET_COLUMNS[:2]
+    calibration_regressors = fit_counts(earlier, columns, candidate.pop("kind"), targets=score_cols)
+    calibration_counts = predict_counts(calibration_regressors, calibration[columns].to_numpy(np.float32))
+    calibration_scores = calibration[score_cols].to_numpy()
+    rho = fit_draw_correction(calibration_counts, calibration_scores)
+    direct = fit_direct(train_frame, columns)
+    candidates = {}
+    for method in METHODS:
+        model = OutcomeModel(method, rho, direct)
+        probs = model.probabilities(validation_counts, validation_X, columns)
+        candidates[method] = outcome_metrics(validation_labels, probs)
+    selected = min(candidates, key=lambda method: candidates[method]["outcome_log_loss"])
+    validation_model = OutcomeModel(selected, rho, direct)
+    validation_probabilities = validation_model.probabilities(validation_counts, validation_X, columns)
+    draw_ratio = choose_draw_ratio(validation_labels, validation_probabilities)
+    calibrated = OutcomeModel(
+        selected,
+        fit_draw_correction(
+            np.concatenate((calibration_counts, validation_counts[:, :2])),
+            np.concatenate((calibration_scores, validation_frame[score_cols].to_numpy())),
+        ) if selected in (METHODS[1], METHODS[3]) else 0.,
+        fit_direct(pd.concat([train_frame, validation_frame]), columns) if selected in METHODS[2:] else None,
+        draw_ratio,
+    )
+    candidate["outcome"] = calibrated
+    report = {
+        "selected_method": selected,
+        "rho": calibrated.rho,
+        "draw_pick_ratio": draw_ratio,
+        "validation_candidates": candidates,
+        "validation_policy": outcome_metrics(validation_labels, validation_probabilities, draw_ratio),
+    }
+    for split, held_out in test_frames.items():
+        if held_out.empty:
+            continue
+        X = held_out[columns].to_numpy(np.float32)
+        labels = outcome_labels(held_out)
+        counts = predict_counts(candidate["models"], X)
+        probabilities = calibrated.probabilities(counts, X, columns)
+        report[split] = {
+            "independent_poisson": outcome_metrics(labels, poisson_probabilities(counts)),
+            "calibrated_argmax": outcome_metrics(labels, probabilities),
+            "calibrated_pick": outcome_metrics(labels, probabilities, draw_ratio),
+        }
+    return report
+
+
+def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, later, *, fast=False):
     original = original_inputs(team_cols)
     training = frame.loc[train | validation]
     validation_frame = frame.loc[validation]
@@ -115,11 +165,12 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
     player_model = None
     best_player_validation = np.inf
     for name, columns in variants.items():
-        for kind in ("Poisson", "Boosted Poisson"):
+        for kind in (("Poisson",) if fast else ("Poisson", "Boosted Poisson")):
             label = f"{name} / {kind}"
             logger.info("Training %s", label)
             fitted = fit_counts(frame.loc[train], columns, kind)
-            scores = forecast_metrics(validation_frame, predict_counts(fitted, validation_frame[columns].to_numpy(np.float32)))
+            validation_counts = predict_counts(fitted, validation_frame[columns].to_numpy(np.float32))
+            scores = forecast_metrics(validation_frame, validation_counts)
             fitted = fit_counts(training, columns, kind)
             predictions = predict_counts(fitted, test_frame[columns].to_numpy(np.float32))
             metrics = {"validation": scores, "test": forecast_metrics(test_frame, predictions)}
@@ -132,20 +183,25 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
             report["models"][label] = metrics
             logger.info("%s | validation MAE %.4f | test MAE %.4f | test 1X2 log loss %.4f",
                         label, scores["mean_mae"], metrics["test"]["mean_mae"], metrics["test"]["outcome_log_loss"])
-            candidate = {"name": label, "columns": columns, "models": fitted}
+            candidate = {"name": label, "columns": columns, "models": fitted, "kind": kind,
+                         "validation_counts": validation_counts}
             if scores["mean_mae"] < best_validation:
                 best_validation = scores["mean_mae"]
                 champion = candidate
             if name == "Team and predicted XI" and scores["mean_mae"] < best_player_validation:
                 best_player_validation = scores["mean_mae"]
                 player_model = candidate
+    test_frames = {"test": test_frame, "later_test": later_frame}
+    report["outcomes"] = backtest_outcomes(champion, frame.loc[train], validation_frame, test_frames)
+    if player_model is not None and player_model is not champion:
+        report["player_model_outcomes"] = backtest_outcomes(player_model, frame.loc[train], validation_frame, test_frames)
     champion = {**champion, "player_model": player_model}
     report["selected_model"] = champion["name"]
     return champion, report
 
 
-def save_forecast(bundle, report):
-    for path, payload in ((MODEL_PATH, pickle.dumps(bundle)), (REPORT_PATH, json.dumps(report, indent=2).encode())):
+def save_forecast(bundle, report, *, model_path=MODEL_PATH, report_path=REPORT_PATH):
+    for path, payload in ((model_path, pickle.dumps(bundle)), (report_path, json.dumps(report, indent=2).encode())):
         path.parent.mkdir(exist_ok=True, parents=True)
         with NamedTemporaryFile(dir=path.parent, delete=False) as output:
             temp = Path(output.name)
