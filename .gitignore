@@ -4,6 +4,7 @@
 !.env.example
 venv/
 .venv/
+.venv-matchday/
 env/
 
 # Python bytecode & cache

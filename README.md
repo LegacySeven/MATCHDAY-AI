@@ -2,19 +2,56 @@
 
 Matchday AI forecasts pre-match goals, shots on target, corners, and starting XIs. The same match-history code builds training and forecast features. Match results and lineup observations enter the feature history after their match day.
 
-## Train and evaluate
+## Run on Windows
+
+From the repository directory in PowerShell, run:
+
+```powershell
+.\run.cmd Setup
+.\run.cmd Test
+.\run.cmd Train
+.\run.cmd Predict --home Arsenal --away Chelsea --league EPL --date 2025-03-16
+.\run.cmd Dashboard
+```
+
+Setup creates `.venv-matchday` and installs the project dependencies. If Windows has no compatible Python interpreter, setup downloads an official workspace-local CPython build. The same environment runs CLI forecasts, tests, training and the dashboard. [Python on Windows](https://docs.python.org/3.12/using/windows.html#the-nuget-org-packages)
+
+- During development, use `.\run.cmd Train --fast --local-player-data` with a populated player cache. It compares the feature sets with linear count models.
+- For an isolated quick experiment, use `.\run.cmd Train --fast --team-only --output-dir data/processed/experiment`. Omit `--output-dir` when you want training to update the forecast used by the CLI and dashboard.
+- Use `.\run.cmd Refresh` to update the recent results cache. Refresh before training to include the newer season in the backtest.
+- For the optional live odds integration, put the API-Football key in `.env` using `.env.example` and run `.\run.cmd Live`. Training, offline forecasts and the dashboard match form run with local data.
+
+## Run with an existing Python environment
 
 ```bash
 python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
 python main.py
 ```
 
 Training uses the Football-Data CSVs in `data/raw` and downloads the public player archive into `data/processed`. Use `--local-player-data` with an existing cache or `--team-only` to run without the archive.
 
-The backtest uses 2019/20 to 2022/23 for initial training, 2023/24 for model selection, and 2024/25 for the held-out evaluation. The selected model is refit through 2023/24. If cached 2025/26 results are present, the same model is also evaluated on that season. Within each evaluation season, earlier results become available as matches finish. The report compares the original feature families, extended team features, and extended team features plus predicted XIs using the same fixtures and algorithms. It includes count MAE, 1X2 log loss, Brier score, accuracy and precision, plus lineup precision and overlap with the actual starters.
+Install `requirements-experiments.txt` to run the older PyTorch, XGBoost and LSTM experiments.
+
+## How the backtest works
+
+The backtest uses 2019/20 to 2022/23 for initial training, 2023/24 for model selection, and 2024/25 for the held-out evaluation. The selected model is refit through 2023/24. If cached 2025/26 results are present, the same model is also evaluated on that season. Within each evaluation season, earlier results become available as matches finish.
+
+The outcome benchmark compares independent Poisson, the Dixon–Coles low-score adjustment, direct multinomial prediction, and an equal blend of the last two. It selects the probability model by validation log loss. The main pick is the highest-probability outcome. The separate draw-aware pick uses a threshold that maximizes validation macro F1 while allowing at most one percentage point of validation accuracy loss from the main pick. On the holdouts, the draw-aware rule found more draws and had lower overall accuracy. [Dixon–Coles](https://doi.org/10.1111/1467-9876.00065) · [Goals-based and direct result forecasting](https://www.sciencedirect.com/science/article/pii/S0169207004000676)
+
+The report tracks count MAE, outcome log loss, Brier score, accuracy, class-level precision and recall, draw average precision, and lineup overlap. It shows probability quality and draw-pick results on the same held-out fixtures. The forecast uses one score grid for its match outcome, over/under and both-teams-to-score probabilities.
 
 - Forecast artifact in `models/match_forecast.pkl`
 - Detailed backtest in `data/processed/match_backtest.json`
+
+The lineup-aware Poisson run selected the blend on 2023/24. The comparison below holds the count model fixed. The independent Poisson picks selected zero draws in both test seasons.
+
+| Holdout | Matches | 1X2 log loss, independent → blend | Correct draw-aware picks | Draw precision | Draw recall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2024/25 | 4,823 | 0.9827 → 0.9822 | 417 of 1,441 picks | 28.9% | 34.2% |
+| 2025/26 | 4,789 | 0.9915 → 0.9910 | 394 of 1,414 picks | 27.9% | 31.0% |
+
+The blend's highest-probability picks were 52.3% and 51.3% accurate. The draw-aware picks were 49.5% and 47.6% accurate, respectively. The lineup and count forecasts use the same fitted models under either pick rule.
 
 ## Forecast a fixture
 
@@ -39,6 +76,17 @@ To refresh cached newer results for forecasts, run the following command. Re-run
 ```bash
 python -m src.data_ingestion --refresh-recent
 ```
+
+## Test the next improvement
+
+1. Pick one change and record the current metrics from `data/processed/match_backtest.json`.
+2. Compare validation results using the same dates, fixtures and feature timestamps. For draw changes, check log loss, draw Brier score, precision, recall and overall accuracy.
+3. Run the tests and an Arsenal–Chelsea forecast. Compare both holdouts after choosing the change on validation data.
+4. Check that Git contains the source, tests and documentation. Inspect the commit and push it to the approved branch.
+
+Reusable task prompt
+
+> Test one change to Matchday AI. Preserve pre-match feature timing and the fixed chronological splits. Compare the baseline and candidate by season, including outcome calibration, draw precision and recall, and count MAE. Run the local tests and a forecast through the saved model. Document the commands and results. Commit verified changes without co-author trailers and push to the approved GitHub branch.
 
 ## Data
 
