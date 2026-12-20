@@ -27,12 +27,10 @@ from src.api_football import (
     get_fixture_statistics,
     LEAGUE_IDS,
 )
-from src.config import RAW_COLUMNS
+from src.data_ingestion import MATCH_KEY
+from src.player_data import team_key
 
 logger = logging.getLogger(__name__)
-
-# Map API-Football league IDs back to our internal league names
-_API_ID_TO_NAME = {v: k for k, v in LEAGUE_IDS.items()}
 
 # Map API-Football season year to our season code format
 def _season_to_code(year: int) -> str:
@@ -67,9 +65,12 @@ def _fixture_to_row(fixture: dict, match_stats: list, league_name: str) -> Optio
     """
     try:
         teams = fixture["teams"]
-        goals = fixture["goals"]
-        score = fixture["score"]
         fixture_info = fixture["fixture"]
+        goals = fixture.get("score", {}).get("fulltime") or {}
+        if goals.get("home") is None or goals.get("away") is None:
+            if fixture_info.get("status", {}).get("short") != "FT":
+                return None
+            goals = fixture["goals"]
 
         home_team = teams["home"]["name"]
         away_team = teams["away"]["name"]
@@ -116,12 +117,18 @@ def _fixture_to_row(fixture: dict, match_stats: list, league_name: str) -> Optio
             "AST": _extract_stat(away_stats, "Shots on Goal"),
             "HC": _extract_stat(home_stats, "Corner Kicks"),
             "AC": _extract_stat(away_stats, "Corner Kicks"),
+            "HF": _extract_stat(home_stats, "Fouls"),
+            "AF": _extract_stat(away_stats, "Fouls"),
+            "HY": _extract_stat(home_stats, "Yellow Cards"),
+            "AY": _extract_stat(away_stats, "Yellow Cards"),
+            "HR": _extract_stat(home_stats, "Red Cards"),
+            "AR": _extract_stat(away_stats, "Red Cards"),
             "League": league_name,
             "Season": season_code,
         }
         return row
 
-    except (KeyError, TypeError) as e:
+    except (KeyError, TypeError, ValueError) as e:
         logger.warning("Could not parse fixture: %s", e)
         return None
 
@@ -141,75 +148,64 @@ def sync_recent_fixtures(
     Returns:
         Updated DataFrame with new rows appended and sorted by date.
     """
-    last_date = existing_df["Date"].max()
-    # Start from the day after the last match we have
-    from_date = (last_date + timedelta(days=1)).strftime("%Y-%m-%d")
-    to_date = date_cls.today().isoformat()
-
-    logger.info(
-        "Data sync: last match in dataset = %s, fetching %s → %s",
-        last_date.strftime("%Y-%m-%d"), from_date, to_date,
-    )
-
-    if pd.Timestamp(from_date) > pd.Timestamp(to_date):
-        logger.info("Dataset is already up to date!")
+    if max_days_back <= 0:
         return existing_df
-
+    today = date_cls.today()
+    earliest = today - timedelta(days=max_days_back - 1)
+    existing_keys = set(existing_df[MATCH_KEY].itertuples(index=False, name=None))
     new_rows = []
-    total_api_calls = 0
 
     for league_name in LEAGUE_IDS:
+        league = existing_df.loc[existing_df["League"] == league_name]
+        last_date = league["Date"].max()
+        start = max(earliest, last_date.date()) if pd.notna(last_date) else earliest
+        if start > today:
+            continue
+        team_names = set(league["HomeTeam"]) | set(league["AwayTeam"])
+        by_alias = {}
+        for team in team_names:
+            by_alias.setdefault(team_key(team), []).append(team)
         try:
-            fixtures = get_completed_fixtures(league_name, from_date, to_date)
-            total_api_calls += 1
+            fixtures = get_completed_fixtures(league_name, start.isoformat(), today.isoformat())
             logger.info(
                 "%s: %d completed fixtures since %s",
-                league_name, len(fixtures), from_date,
+                league_name, len(fixtures), start,
             )
 
             for fx in fixtures:
+                row = _fixture_to_row(fx, [], league_name)
+                if row is None:
+                    continue
+                for side in ("HomeTeam", "AwayTeam"):
+                    aliases = by_alias.get(team_key(row[side]), [])
+                    if len(aliases) == 1 and row[side] not in team_names:
+                        row[side] = aliases[0]
+                key = tuple(row[column] for column in MATCH_KEY)
+                if key in existing_keys or row["HomeTeam"] == row["AwayTeam"]:
+                    continue
+                if not start <= row["Date"].date() <= today:
+                    continue
                 fixture_id = fx["fixture"]["id"]
-
-                # Fetch per-match statistics (shots, corners, etc.)
                 try:
                     stats = get_fixture_statistics(fixture_id)
-                    total_api_calls += 1
+                    enriched = _fixture_to_row(fx, stats, league_name)
+                    if enriched is not None:
+                        for stat in ("HS", "AS", "HST", "AST", "HC", "AC", "HF", "AF", "HY", "AY", "HR", "AR"):
+                            row[stat] = enriched[stat]
                 except Exception as e:
                     logger.warning("Could not fetch stats for fixture %d: %s", fixture_id, e)
-                    stats = []
-
-                row = _fixture_to_row(fx, stats, league_name)
-                if row is not None:
-                    new_rows.append(row)
+                new_rows.append(row)
+                existing_keys.add(key)
 
         except Exception as e:
             logger.error("Failed to sync %s: %s", league_name, e)
-
-    logger.info(
-        "Data sync complete: %d new matches fetched (%d API calls used)",
-        len(new_rows), total_api_calls,
-    )
 
     if not new_rows:
         return existing_df
 
     new_df = pd.DataFrame(new_rows)
 
-    # Deduplicate: avoid adding matches that might already exist
-    # (in case CSV was partially updated)
-    combined = pd.concat([existing_df, new_df], ignore_index=True)
-    before = len(combined)
-    combined.drop_duplicates(
-        subset=["Date", "HomeTeam", "AwayTeam"],
-        keep="first",
-        inplace=True,
-    )
-    dupes = before - len(combined)
-    if dupes:
-        logger.info("Removed %d duplicate rows after merge.", dupes)
-
-    combined.sort_values("Date", inplace=True)
-    combined.reset_index(drop=True, inplace=True)
+    combined = pd.concat([existing_df, new_df], ignore_index=True).sort_values(MATCH_KEY).reset_index(drop=True)
 
     logger.info(
         "Updated dataset: %d matches (was %d, +%d new)",
