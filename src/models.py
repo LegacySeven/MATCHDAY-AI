@@ -181,25 +181,23 @@ class NeuralNetWrapper:
         self.scaler = StandardScaler()
 
     def fit(self, X_train: np.ndarray, y_train: np.ndarray) -> "NeuralNetWrapper":
-        X_scaled = self.scaler.fit_transform(X_train)
-
-        # Validation split
-        n_val = int(len(X_scaled) * NN_CONFIG.validation_split)
-        idx = np.random.permutation(len(X_scaled))
-        val_idx, train_idx = idx[:n_val], idx[n_val:]
-
-        X_tr = torch.FloatTensor(X_scaled[train_idx]).to(DEVICE)
-        y_tr = torch.FloatTensor(y_train[train_idx]).to(DEVICE)
-        X_va = torch.FloatTensor(X_scaled[val_idx]).to(DEVICE)
-        y_va = torch.FloatTensor(y_train[val_idx]).to(DEVICE)
+        if len(X_train) < 3:
+            raise ValueError("The neural model needs at least three chronological examples")
+        n_val = max(1, int(len(X_train) * NN_CONFIG.validation_split))
+        split = len(X_train) - n_val
+        X_tr = torch.FloatTensor(self.scaler.fit_transform(X_train[:split])).to(DEVICE)
+        y_tr = torch.FloatTensor(y_train[:split]).to(DEVICE)
+        X_va = torch.FloatTensor(self.scaler.transform(X_train[split:])).to(DEVICE)
+        y_va = torch.FloatTensor(y_train[split:]).to(DEVICE)
 
         train_loader = DataLoader(
             TensorDataset(X_tr, y_tr),
             batch_size=NN_CONFIG.batch_size,
             shuffle=True,
+            drop_last=split % NN_CONFIG.batch_size == 1,
         )
 
-        self.model = FootballNet(X_scaled.shape[1], y_train.shape[1]).to(DEVICE)
+        self.model = FootballNet(X_train.shape[1], y_train.shape[1]).to(DEVICE)
         optimiser = torch.optim.Adam(self.model.parameters(), lr=NN_CONFIG.learning_rate)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             optimiser,

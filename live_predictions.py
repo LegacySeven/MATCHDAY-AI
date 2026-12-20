@@ -7,7 +7,7 @@ Full flow:
   3. Re-compute features (Elo, form, rest days) on current data
   4. Pull today's upcoming fixtures
   5. Map team names (fuzzy matching)
-  6. Predict via trained Neural Network
+  6. Forecast using the validation-selected model
   7. Convert to Poisson probabilities
   8. Compare against de-vigged bookmaker odds
   9. Write ranked value-bet report
@@ -15,16 +15,11 @@ Full flow:
 
 import json
 import logging
-import pickle
 import os
 
-import torch
-
-from src.data_ingestion import load_all_data
+from src.data_ingestion import load_all_data, load_recent_matches
 from src.api_sync import sync_recent_fixtures
-from src.feature_engineering import build_features
-from src.models import NeuralNetWrapper, FootballNet
-from src.inference import init_predictor, predict_fixture, get_known_teams
+from src.inference import init_saved_predictor
 from src.api_football import get_fixtures_today, get_odds_for_fixture, ODDS_LEAGUE_IDS
 from src.name_matching import match_team_name
 from src.devig import average_bookmaker_probs
@@ -57,7 +52,7 @@ def generate_value_bets() -> list:
     logger.info("=" * 60)
     logger.info("Step 1: Loading historical CSV data...")
     logger.info("=" * 60)
-    raw_df = load_all_data()
+    raw_df = load_recent_matches(load_all_data())
     logger.info("CSV data: %d matches, last date: %s", len(raw_df), raw_df["Date"].max().strftime("%Y-%m-%d"))
 
     # ── Step 2: Sync recent fixtures from API-Football ────────────────
@@ -67,33 +62,16 @@ def generate_value_bets() -> list:
     synced_df = sync_recent_fixtures(raw_df)
     logger.info("After sync: %d matches, last date: %s", len(synced_df), synced_df["Date"].max().strftime("%Y-%m-%d"))
 
-    # ── Step 3: Build features on current data ────────────────────────
-    logger.info("=" * 60)
-    logger.info("Step 3: Building features on synced data...")
-    logger.info("=" * 60)
-    enriched_df, elo_engine, feature_cols = build_features(synced_df)
-
-    # ── Step 4: Load trained model ────────────────────────────────────
-    logger.info("=" * 60)
-    logger.info("Step 4: Loading Neural Network model...")
-    logger.info("=" * 60)
-    model = NeuralNetWrapper()
-    with open("models/nn_scaler.pkl", "rb") as f:
-        model.scaler = pickle.load(f)
-    model.model = FootballNet(len(feature_cols), 6)
-    model.model.load_state_dict(
-        torch.load("models/neural_net.pt", map_location="cpu", weights_only=True)
-    )
-    init_predictor(enriched_df, elo_engine, feature_cols, model, "Neural Network")
+    predictor = init_saved_predictor(synced_df)
 
     # ── Step 5: Fetch today's fixtures and compare odds ───────────────
     logger.info("=" * 60)
     logger.info("Step 5: Fetching today's fixtures & odds (top 5 leagues)...")
     logger.info("=" * 60)
-    known_teams = get_known_teams()
     report = []
 
     for league_name in ODDS_LEAGUE_IDS:
+        known_teams = predictor.get_known_teams(league_name)
         fixtures = get_fixtures_today(league_name)
         logger.info("%s: %d fixtures today", league_name, len(fixtures))
 
@@ -108,7 +86,7 @@ def generate_value_bets() -> list:
                 logger.warning("Skipping %s vs %s — no confident name match", api_home, api_away)
                 continue
 
-            preds = predict_fixture(home, away, league=league_name)
+            preds = predictor.predict_fixture(home, away, league_name, fx["fixture"].get("date"))
             grid = compute_poisson_grid(preds["Home Goals"], preds["Away Goals"])
             model_hw, model_d, model_aw = get_match_odds(grid)
             model_over, model_under = get_over_under(grid, 2.5)

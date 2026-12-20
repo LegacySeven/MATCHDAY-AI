@@ -2,42 +2,24 @@ import json
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-import pickle
-import torch
 import warnings
 warnings.filterwarnings('ignore')
 
-from src.data_ingestion import load_all_data
-from src.api_sync import sync_recent_fixtures
-from src.feature_engineering import build_features
-from src.inference import init_predictor, predict_fixture
+from src.data_ingestion import load_all_data, load_recent_matches
+from src.inference import init_saved_predictor
 from src.probabilities import compute_poisson_grid, get_match_odds, get_over_under, get_btts
-from src.models import NeuralNetWrapper, FootballNet
 
 st.set_page_config(page_title="Football Predictor AI", layout="wide")
 
 @st.cache_resource
 def load_system():
-    df = load_all_data()
-    synced_df = sync_recent_fixtures(df)
-    enriched_df, elo_engine, feature_cols = build_features(synced_df)
-    
-    # Load model
-    model = NeuralNetWrapper()
-    with open("models/nn_scaler.pkl", "rb") as f:
-        model.scaler = pickle.load(f)
-    model.model = FootballNet(len(feature_cols), 6)
-    model.model.load_state_dict(torch.load("models/neural_net.pt", map_location='cpu', weights_only=True))
-    
-    init_predictor(enriched_df, elo_engine, feature_cols, model, "Neural Network")
-    return enriched_df
+    history = load_recent_matches(load_all_data())
+    return history, init_saved_predictor(history)
 
 st.title("⚽ Agentic Football Predictor")
-st.markdown("Powered by **Neural Networks** and **Poisson Distribution**")
-
-with st.spinner("Initializing AI Engine... (This may take a moment if geocoding travel distances for the first time)"):
+with st.spinner("Loading match history and forecast model..."):
     try:
-        enriched_df = load_system()
+        enriched_df, predictor = load_system()
     except Exception as e:
         st.error(f"System not ready. Run main.py first. Error: {e}")
         st.stop()
@@ -61,13 +43,15 @@ with tab_predict:
 
     home_team = st.sidebar.selectbox("Home Team", teams)
     away_team = st.sidebar.selectbox("Away Team", teams, index=min(1, len(teams)-1))
+    fixture_date = st.sidebar.date_input("Fixture date")
 
     if st.sidebar.button("Predict Match"):
         if home_team == away_team:
             st.error("Home and Away teams must be different!")
         else:
             with st.spinner("Calculating probabilities..."):
-                preds = predict_fixture(home_team, away_team, selected_league)
+                forecast = predictor.forecast(home_team, away_team, selected_league, fixture_date.isoformat())
+                preds = forecast["predictions"]
                 
                 home_goals = preds.get("Home Goals", 0)
                 away_goals = preds.get("Away Goals", 0)
@@ -78,6 +62,17 @@ with tab_predict:
                 col1.metric("Expected Home Goals", f"{home_goals:.2f}")
                 col2.metric("vs", "-")
                 col3.metric("Expected Away Goals", f"{away_goals:.2f}")
+                st.subheader("Projected starting XIs")
+                lineup_columns = st.columns(2)
+                for column, side, team in zip(lineup_columns, ("Home", "Away"), (home_team, away_team)):
+                    players = forecast["predicted_xi"][side]
+                    with column:
+                        st.markdown(f"**{team}**")
+                        if players:
+                            st.write(f"{len(players)} of 11 projected")
+                            st.write(", ".join(player["name"] for player in players))
+                        else:
+                            st.write("Recent player selections unavailable")
                 
                 st.divider()
                 

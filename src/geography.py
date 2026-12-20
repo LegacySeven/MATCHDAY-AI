@@ -1,6 +1,7 @@
 import os
 import json
 import time
+from pathlib import Path
 from math import radians, sin, cos, sqrt, atan2
 from typing import Optional, Tuple
 
@@ -10,7 +11,7 @@ try:
 except ImportError:
     geolocator = None
 
-COORD_CACHE_FILE = "data/team_coordinates.json"
+COORD_CACHE_FILE = Path(__file__).resolve().parents[1] / "data" / "team_coordinates.json"
 
 if os.path.exists(COORD_CACHE_FILE):
     with open(COORD_CACHE_FILE, "r") as f:
@@ -26,12 +27,12 @@ def load_cache():
 def save_cache(cache):
     global _GLOBAL_CACHE
     _GLOBAL_CACHE = cache
-    os.makedirs("data", exist_ok=True)
+    COORD_CACHE_FILE.parent.mkdir(exist_ok=True)
     with open(COORD_CACHE_FILE, "w") as f:
         json.dump(cache, f, indent=4)
 
 
-def get_team_coordinates(team_name: str) -> Optional[Tuple[float, float]]:
+def get_team_coordinates(team_name: str, *, lookup: bool = True) -> Optional[Tuple[float, float]]:
     """
     Gets (lat, lon) for a team, or None if the geocode failed.
 
@@ -46,6 +47,8 @@ def get_team_coordinates(team_name: str) -> Optional[Tuple[float, float]]:
     if team_name in cache:
         val = cache[team_name]
         return tuple(val) if val is not None else None
+    if not lookup:
+        return None
 
     if not geolocator:
         cache[team_name] = None
@@ -81,13 +84,13 @@ def haversine_distance(lat1, lon1, lat2, lon2):
     return R * c
 
 
-def calculate_travel_distance(home_team: str, away_team: str) -> float:
+def calculate_travel_distance(home_team: str, away_team: str, *, lookup: bool = True) -> float:
     """
     Returns the distance the away team traveled, in km, or NaN if
     either team's coordinates could not be geocoded.
     """
-    home_coords = get_team_coordinates(home_team)
-    away_coords = get_team_coordinates(away_team)
+    home_coords = get_team_coordinates(home_team, lookup=lookup)
+    away_coords = get_team_coordinates(away_team, lookup=lookup)
     if home_coords is None or away_coords is None:
         return float("nan")
     return haversine_distance(home_coords[0], home_coords[1], away_coords[0], away_coords[1])

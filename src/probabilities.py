@@ -12,14 +12,9 @@ def compute_poisson_grid(home_lambda: float, away_lambda: float, max_goals: int 
     Computes a 2D grid of probabilities for scorelines from 0-0 up to max_goals-max_goals.
     grid[h][a] gives the probability of Home scoring h goals and Away scoring a goals.
     """
-    grid = []
-    for h in range(max_goals + 1):
-        row = []
-        for a in range(max_goals + 1):
-            prob = poisson_prob(home_lambda, h) * poisson_prob(away_lambda, a)
-            row.append(prob)
-        grid.append(row)
-    return grid
+    home = [poisson_prob(home_lambda, score) for score in range(max_goals + 1)]
+    away = [poisson_prob(away_lambda, score) for score in range(max_goals + 1)]
+    return [[home_prob * away_prob for away_prob in away] for home_prob in home]
 
 def get_match_odds(grid: List[List[float]]) -> Tuple[float, float, float]:
     """Returns probabilities for (Home Win, Draw, Away Win)."""

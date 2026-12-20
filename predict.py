@@ -1,12 +1,11 @@
+import argparse
+import json
 import sys
 import logging
-import pickle
 import warnings
-from datetime import datetime
 
-from src.data_ingestion import load_all_data
-from src.feature_engineering import build_features
-from src.inference import init_predictor, predict_fixture
+from src.data_ingestion import load_all_data, load_recent_matches
+from src.inference import init_saved_predictor
 from src.probabilities import compute_poisson_grid, get_match_odds, get_over_under, get_btts
 logging.basicConfig(level=logging.ERROR)
 warnings.filterwarnings("ignore")
@@ -85,10 +84,33 @@ def select_league(leagues: list) -> str:
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Predict match counts and expected starting lineups.")
+    parser.add_argument("--home")
+    parser.add_argument("--away")
+    parser.add_argument("--league", default="")
+    parser.add_argument("--date", help="Fixture date (YYYY-MM-DD)")
+    parser.add_argument("--availability", help="Dated availability CSV using Transfermarkt player IDs")
+    parser.add_argument("--player-model", action="store_true", help="Use the best lineup-aware match model")
+    parser.add_argument("--home-available", nargs="+", type=int, help="Only consider these home player IDs")
+    parser.add_argument("--away-available", nargs="+", type=int, help="Only consider these away player IDs")
+    parser.add_argument("--json", action="store_true", help="Print structured results for a supplied fixture")
+    args = parser.parse_args()
+    if bool(args.home) != bool(args.away) or (args.json and not args.home):
+        parser.error("Provide both --home and --away for a non-interactive forecast")
+    if args.home:
+        predictor = init_saved_predictor(
+            load_recent_matches(load_all_data()), availability=args.availability, player_model=args.player_model
+        )
+        forecast = predictor.forecast(
+            args.home, args.away, args.league, args.date,
+            available={"Home": args.home_available, "Away": args.away_available},
+        )
+        print(json.dumps(forecast, ensure_ascii=False, indent=2))
+        return
     print("Fetching latest data to build the menu...")
     
     # 1. Load data
-    raw_df = load_all_data()
+    raw_df = load_recent_matches(load_all_data())
     
     # 2. Interactive Selection
     leagues = raw_df["League"].unique().tolist()
@@ -105,38 +127,26 @@ def main():
     away_teams = [t for t in teams if t != selected_home]
     selected_away = get_user_choice("Select the Away Team:", away_teams)
     
-    print(f"\nBuilding latest features for {selected_home} vs {selected_away}...")
-    enriched_df, elo_engine, feature_cols = build_features(raw_df)
-
-    # 3. Load the best model (Neural Network)
-    from src.models import NeuralNetWrapper, FootballNet
-    import torch
-    import os
-    
-    model_path = "models/nn_scaler.pkl"
     try:
-        best_model = NeuralNetWrapper()
-        with open(model_path, "rb") as f:
-            best_model.scaler = pickle.load(f)
-            
-        best_model.model = FootballNet(len(feature_cols), 6)
-        best_model.model.load_state_dict(torch.load("models/neural_net.pt", map_location=torch.device('cpu'), weights_only=True))
+        predictor = init_saved_predictor(raw_df, availability=args.availability, player_model=args.player_model)
     except FileNotFoundError:
-        print(f"\nError: Could not find trained model at {model_path}.")
         print("Please run `python main.py` first to train the models.")
         sys.exit(1)
-
-    # 4. Initialize predictor
-    init_predictor(enriched_df, elo_engine, feature_cols, best_model, "Neural Network")
-
-    # 5. Predict
     try:
-        preds = predict_fixture(selected_home, selected_away, selected_league)
+        forecast = predictor.forecast(
+            selected_home, selected_away, selected_league, args.date,
+            available={"Home": args.home_available, "Away": args.away_available},
+        )
+        preds = forecast["predictions"]
         print(f"\n{'=' * 55}")
         print(f"  {selected_league}: {selected_home} vs {selected_away}")
         print(f"{'=' * 55}")
         for target, value in preds.items():
             print(f"    {target:<25s} ->  {value:>6.2f}")
+        for side, players in forecast["predicted_xi"].items():
+            if players:
+                print(f"\n  {side} projected XI ({len(players)}/11)")
+                print("    " + ", ".join(player["name"] for player in players))
         
         # Calculate Betting Probabilities
         home_goals_pred = preds.get("Home Goals", 0)

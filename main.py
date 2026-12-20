@@ -1,144 +1,93 @@
-"""
-main.py — Entry point for the Football Match Prediction System.
+"""Train a pre-match forecast and backtest it on the 2024/25 season."""
 
-Orchestrates the full pipeline:
-  1. Data ingestion   (download + cache)
-  2. Feature engineering
-  3. Temporal train / test split
-  4. Model training   (Baseline, RF, XGBoost, PyTorch NN)
-  5. Evaluation & comparison table
-  6. Demo inference
-"""
-
+import argparse
 import logging
-import sys
-import warnings
+from pathlib import Path
 
-import numpy as np
+import pandas as pd
+from threadpoolctl import threadpool_limits
+from tabulate import tabulate
 
-from src.config import TRAIN_SEASONS, TEST_SEASON, TARGET_COLUMNS, SEASON_LABELS
-from src.data_ingestion import load_all_data
-from src.feature_engineering import build_features
-from src.models import train_all_models
-from src.evaluation import evaluate_all, print_comparison_table
-from src.inference import init_predictor, predict_fixture
+from src.config import TEST_SEASON, TRAIN_SEASONS
+from src.data_ingestion import load_all_data, load_recent_matches
+from src.forecast_model import MODEL_PATH, REPORT_PATH, fit_and_backtest, save_forecast
+from src.lineup import PlayerArchive, build_player_features
+from src.match_history import build_match_features
+from src.player_data import ABSENCE_ARCHIVE, ARCHIVE_DIR, fetch_archive
 
-# ─────────────────────────────────────────────────────────────────────
-# Logging
-# ─────────────────────────────────────────────────────────────────────
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
-    datefmt="%H:%M:%S",
-)
-logger = logging.getLogger("main")
-warnings.filterwarnings("ignore", category=FutureWarning)
+logger = logging.getLogger(__name__)
 
 
-def main() -> None:
-    # ==================================================================
-    # 1. DATA INGESTION
-    # ==================================================================
-    logger.info("=" * 70)
-    logger.info("STEP 1 - Data Ingestion")
-    logger.info("=" * 70)
+def train(args):
+    raw = load_all_data(strict=True)
+    recent = load_recent_matches(raw)
+    next_season_year = (int(TEST_SEASON[:2]) + 1) % 100
+    recent_holdout = f"{next_season_year:02d}{(next_season_year + 1) % 100:02d}"
+    raw = recent.loc[recent["Season"].isin([*TRAIN_SEASONS, TEST_SEASON, recent_holdout])]
+    matches, _, team_columns = build_match_features(raw)
+    validation_season = TRAIN_SEASONS[-1]
+    test = matches["Season"].eq(TEST_SEASON)
+    test_cutoff = matches.loc[test, "Date"].min()
+    validation = matches["Season"].eq(validation_season) & matches["Date"].lt(test_cutoff)
+    validation_cutoff = matches.loc[validation, "Date"].min()
+    train = matches["Season"].isin(TRAIN_SEASONS[:-1]) & matches["Date"].lt(validation_cutoff)
+    if not train.any() or not validation.any() or not test.any():
+        raise ValueError("The expected chronological splits are missing")
+    logger.info("Training %d matches, validation %d, test %d", train.sum(), validation.sum(), test.sum())
 
-    raw_df = load_all_data()
-    logger.info(
-        "Raw dataset: %d matches, columns: %s",
-        len(raw_df), list(raw_df.columns),
-    )
+    player_columns = []
+    ranker = None
+    lineup_metrics = {}
+    archive = None
+    if not args.team_only:
+        if not args.local_player_data and args.player_data == ARCHIVE_DIR:
+            fetch_archive(args.player_data, args.absence_data)
+        archive = PlayerArchive(recent, args.player_data, args.availability, args.absence_data)
+        player_features, ranker, lineup_metrics = build_player_features(matches, archive, test_cutoff)
+        if not lineup_metrics["test_sides_with_actual_xi"] or ranker is None:
+            raise ValueError("Player data did not provide training and held-out starting XIs")
+        logger.info("Starting XI backtest: %s", lineup_metrics)
+        player_columns = player_features.columns.tolist()
+        matches = pd.concat([matches, player_features], axis=1)
 
-    # ==================================================================
-    # 2. FEATURE ENGINEERING
-    # ==================================================================
-    logger.info("=" * 70)
-    logger.info("STEP 2 - Feature Engineering")
-    logger.info("=" * 70)
+    later = matches["Season"].eq(recent_holdout) & matches["Date"].gt(matches.loc[test, "Date"].max())
+    bundle, report = fit_and_backtest(matches, train, validation, test, team_columns, player_columns, later)
+    report.update(validation_season=validation_season, test_season=TEST_SEASON, starting_xi=lineup_metrics)
+    if later.any():
+        report["later_test_season"] = recent_holdout
+    report["raw_data"] = {
+        "rows": len(raw),
+        "leagues": int(raw["League"].nunique()),
+        "missing_targets_by_season": {
+            season: group[["FTHG", "FTAG", "HST", "AST", "HC", "AC"]].isna().sum().to_dict()
+            for season, group in raw.groupby("Season")
+        },
+    }
+    bundle.update(ranker=ranker, archive=archive, format_version=1)
+    save_forecast(bundle, report)
+    print(tabulate(
+        [(name, row["test"]["mean_mae"], row["test"]["goal_mae"], row["test"]["outcome_log_loss"],
+          row["test"]["outcome_accuracy"], row["test"]["outcome_macro_precision"])
+         for name, row in report["models"].items()],
+        headers=("2024/25 forecast", "Count MAE", "Goal MAE", "1X2 log loss", "1X2 accuracy", "1X2 macro precision"),
+        floatfmt=".4f",
+    ))
+    print(f"Selected on {validation_season}: {bundle['name']}")
+    print(f"Model: {MODEL_PATH}\nReport: {REPORT_PATH}")
 
-    enriched_df, elo_engine, feature_cols = build_features(raw_df)
-    logger.info(
-        "Enriched dataset: %d matches, %d features.",
-        len(enriched_df), len(feature_cols),
-    )
 
-    # ==================================================================
-    # 3. TEMPORAL TRAIN / TEST SPLIT
-    # ==================================================================
-    logger.info("=" * 70)
-    logger.info("STEP 3 - Temporal Split")
-    logger.info("=" * 70)
-
-    train_mask = enriched_df["Season"].isin(TRAIN_SEASONS)
-    test_mask = enriched_df["Season"] == TEST_SEASON
-
-    X_train = enriched_df.loc[train_mask, feature_cols].values.astype(np.float32)
-    y_train = enriched_df.loc[train_mask, TARGET_COLUMNS].values.astype(np.float32)
-    X_test = enriched_df.loc[test_mask, feature_cols].values.astype(np.float32)
-    y_test = enriched_df.loc[test_mask, TARGET_COLUMNS].values.astype(np.float32)
-
-    logger.info(
-        "Train: %d samples (%s)  |  Test: %d samples (%s)",
-        len(X_train),
-        ", ".join(SEASON_LABELS[s] for s in TRAIN_SEASONS),
-        len(X_test),
-        SEASON_LABELS[TEST_SEASON],
-    )
-
-    if len(X_test) == 0:
-        logger.error(
-            "Test set is empty - verify SEASON_CODES / TEST_SEASON in config."
-        )
-        sys.exit(1)
-
-    # ==================================================================
-    # 4. MODEL TRAINING
-    # ==================================================================
-    logger.info("=" * 70)
-    logger.info("STEP 4 - Model Training")
-    logger.info("=" * 70)
-
-    models = train_all_models(X_train, y_train)
-
-    # ==================================================================
-    # 5. EVALUATION & COMPARISON
-    # ==================================================================
-    logger.info("=" * 70)
-    logger.info("STEP 5 - Evaluation")
-    logger.info("=" * 70)
-
-    results_df = evaluate_all(models, X_test, y_test)
-    best_model_name = print_comparison_table(results_df)
-
-    # ==================================================================
-    # 6. INFERENCE DEMO
-    # ==================================================================
-    logger.info("=" * 70)
-    logger.info("STEP 6 - Inference Demo (using %s)", best_model_name)
-    logger.info("=" * 70)
-
-    best_model = models[best_model_name]
-    init_predictor(enriched_df, elo_engine, feature_cols, best_model, best_model_name)
-
-    demo_fixtures = [
-        ("Arsenal", "Chelsea", "EPL"),
-        ("Barcelona", "Real Madrid", "La Liga"),
-        ("Bayern Munich", "Dortmund", "Bundesliga"),
-        ("Juventus", "Inter", "Serie A"),
-    ]
-
-    for home, away, league in demo_fixtures:
-        try:
-            preds = predict_fixture(home, away, league)
-            print(f"\n{'-' * 55}")
-            print(f"  {league}: {home} vs {away}")
-            print(f"{'-' * 55}")
-            for target, value in preds.items():
-                print(f"    {target:<25s} ->  {value:>6.2f}")
-        except Exception as exc:
-            logger.warning("Could not predict %s vs %s: %s", home, away, exc)
-
-    print("\n[DONE]  Pipeline complete.\n")
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--team-only", action="store_true", help="Train without the player archive")
+    parser.add_argument("--player-data", type=Path, default=ARCHIVE_DIR, help="Directory containing Transfermarkt CSVs")
+    parser.add_argument("--local-player-data", action="store_true", help="Skip downloading player data")
+    parser.add_argument("--availability", type=Path, help="Optional dated player availability CSV")
+    parser.add_argument("--absence-data", type=Path, default=ABSENCE_ARCHIVE, help="Historical matchday absence ZIP")
+    parser.add_argument("--threads", type=int, default=4, help="Native computation threads")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    with threadpool_limits(limits=args.threads):
+        train(args)
 
 
 if __name__ == "__main__":

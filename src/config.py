@@ -61,8 +61,8 @@ DEFAULT_REST_DAYS: int = 14
 RAW_COLUMNS: List[str] = [
     "Date", "HomeTeam", "AwayTeam",
     "FTHG", "FTAG", "FTR",
-    "HS", "AS", "HST", "AST",
-    "HC", "AC",
+    "HS", "AS", "HST", "AST", "HC", "AC",
+    "HF", "AF", "HY", "AY", "HR", "AR",
 ]
 
 TARGET_COLUMNS: List[str] = ["FTHG", "FTAG", "HST", "AST", "HC", "AC"]

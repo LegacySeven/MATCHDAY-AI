@@ -14,7 +14,6 @@ import logging
 from typing import Dict, Tuple
 
 from src.elo import EloEngine
-from src.geography import calculate_travel_distance
 
 import numpy as np
 import pandas as pd
@@ -25,7 +24,6 @@ from src.config import (
     K_FACTOR,
     ROLLING_WINDOW,
     DEFAULT_REST_DAYS,
-    TARGET_COLUMNS,
 )
 
 logger = logging.getLogger(__name__)
@@ -313,50 +311,8 @@ def get_feature_columns(df: pd.DataFrame) -> list:
 
 
 def build_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, EloEngine, list]:
-    """
-    Run the full feature-engineering pipeline.
+    """Build the same pre-match features used by the training entry point."""
+    from src.match_history import build_match_features
 
-    Returns (enriched_df, elo_engine, feature_columns).
-    """
-    logger.info("Starting feature engineering pipeline …")
-    df = df.sort_values("Date").reset_index(drop=True)
-
-    df, elo_engine = compute_elo_features(df)
-    df = compute_rolling_form(df)
-    df = compute_ppg_form(df)
-    df = compute_venue_form(df)
-    df = compute_rest_days(df)
-    df = compute_h2h_features(df)
-
-    logger.info("Computing travel distance...")
-    distances = {}
-    def get_dist(home, away):
-        pair = (home, away)
-        if pair not in distances:
-            distances[pair] = calculate_travel_distance(home, away)
-        return distances[pair]
-
-    df['Travel_Distance'] = df.apply(lambda row: get_dist(row['HomeTeam'], row['AwayTeam']), axis=1)
-
-    # FIX: geocode failures now come back as real NaN (see geography.py)
-    # instead of a fake 0.0 km that's indistinguishable from a genuine
-    # local derby. Fill with the dataset median rather than letting
-    # dropna() silently remove those rows.
-    n_missing = df['Travel_Distance'].isna().sum()
-    if n_missing:
-        median_dist = df['Travel_Distance'].median()
-        logger.warning(
-            "%d rows missing travel distance (geocode failures) — filled with median %.1f km",
-            n_missing, median_dist,
-        )
-        df['Travel_Distance'] = df['Travel_Distance'].fillna(median_dist)
-
-    feature_cols = get_feature_columns(df)
-    logger.info("Feature columns (%d): %s", len(feature_cols), feature_cols)
-
-    before = len(df)
-    df.dropna(subset=feature_cols + TARGET_COLUMNS, inplace=True)
-    df.reset_index(drop=True, inplace=True)
-    logger.info("Dropped %d incomplete rows → %d remain.", before - len(df), len(df))
-
-    return df, elo_engine, feature_cols
+    enriched, history, columns = build_match_features(df)
+    return enriched, history.elo, columns
