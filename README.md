@@ -139,6 +139,14 @@ The full report and trained benchmark artifact are saved under `data/processed/f
 
 This benchmark adds a Poisson model whose training weights halve every three years. For each of the six count targets, the 2023/24 validation set selects a weighted blend of the baseline and one challenger. The models refit through June 2024 and the report records their weights and results on the same three holdouts. It also evaluates 1X2, exact scores, over 2.5, both teams to score, and projected lineups. The Windows command selects the experimental forecast explicitly.
 
+| Holdout | Fixtures | Count MAE, baseline → ensemble | Calibrated 1X2 log loss, baseline → ensemble |
+| --- | ---: | ---: | ---: |
+| 2024/25 | 4,823 | 1.5745 → 1.5757 | 0.98217 → 0.98199 |
+| 2025/26 | 4,789 | 1.5749 → 1.5753 | 0.99104 → 0.99055 |
+| 2026/27 through Dec 16 | 2,018 | 1.6505 → 1.6485 | 0.98517 → 0.98225 |
+
+The ensemble improved calibrated 1X2 log loss in every holdout. On the latest holdout, it lowered MAE for away goals, home shots on target and home corners. Exact-score log loss and Brier scores for over 2.5 and both teams to score rose on that holdout. The recency-weighted candidate earned no weight on validation. The baseline remains the default forecast.
+
 ## Forecast a fixture
 
 ```bash
