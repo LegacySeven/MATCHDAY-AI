@@ -106,6 +106,14 @@ The repeat run trains the existing feature sets first. It then refits the select
 
 The augmented candidate is selected by validation log loss and saved alongside the baseline in the experiment artifact. The commands above use the saved experiment in isolation. Run the Understat download command from the compact benchmark section if the xG cache is empty.
 
+| Calibrated 1X2 model | 2024/25 log loss | 2025/26 log loss | 2026/27 log loss through Dec 16 |
+| --- | ---: | ---: | ---: |
+| Lineup-aware baseline | 0.98217 | 0.99104 | **0.98517** |
+| Baseline plus xG | 0.98195 | 0.99085 | 0.98525 |
+| Baseline plus xG and squad context | **0.98171** | **0.99055** | 0.98641 |
+
+The repeat run covered 4,823, 4,789, and 2,018 matches in the three test windows. The baseline had the lowest validation log loss, and the augmented models had lower draw-aware recall on the latest sample. These results support keeping the baseline as the primary forecast. The xG-only refit is the best augmented candidate by validation log loss.
+
 ## Forecast a fixture
 
 ```bash
