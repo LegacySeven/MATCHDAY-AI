@@ -175,7 +175,7 @@ python -m src.data_ingestion --refresh-recent
 
 1. Keep `main` as the release branch and `develop` as the integration branch. Start model work from `develop` with `git switch -c model/<short-name> develop`. Use `feature/` or `fix/` for other short-lived branches.
 2. Record the baseline and compare changes on validation fixtures using the same dates and feature timestamps. Run `.\run.cmd Test` and compare all available holdouts after choosing the model on validation data.
-3. Push the work branch and open a pull request into `develop`. After checks pass, merge it. GitHub Actions deletes merged same-repository branches under `model/`, `feature/`, `fix/`, and `release/` when their tips still match the merged commit.
+3. Push the work branch and open a pull request into `develop`. After checks pass, merge it. GitHub automatically deletes eligible head branches after merges. A repository ruleset protects `main` and `develop` from deletion. [GitHub automatic branch deletion](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-the-automatic-deletion-of-branches)
 4. To publish a release, start a `release/` branch from `develop` and merge its pull request into `main`. Keep both long-lived branches after every merge. Remove a merged local work branch with `git branch -d <branch-name>` once you have switched to the updated destination branch.
 
 Reusable task prompt
