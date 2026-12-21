@@ -130,6 +130,23 @@ Run this benchmark with the cached results, player history and Understat data. I
 
 The full report and trained benchmark artifact are saved under `data/processed/full-evaluation`. Models named as best by target are individual comparisons using the validation season.
 
+## Retrain with target-specific blends
+
+```powershell
+.\run.cmd Train --repeat --target-ensemble --local-player-data --output-dir data/processed/target-ensemble
+.\run.cmd Predict --target-ensemble --model-path data/processed/target-ensemble/match_forecast.pkl --home Arsenal --away Chelsea --league EPL --date 2025-03-16
+```
+
+This benchmark adds a Poisson model whose training weights halve every three years. For each of the six count targets, the 2023/24 validation set selects a weighted blend of the baseline and one challenger. The models refit through June 2024 and the report records their weights and results on the same three holdouts. It also evaluates 1X2, exact scores, over 2.5, both teams to score, and projected lineups. The Windows command selects the experimental forecast explicitly.
+
+| Holdout | Fixtures | Count MAE, baseline → ensemble | Calibrated 1X2 log loss, baseline → ensemble |
+| --- | ---: | ---: | ---: |
+| 2024/25 | 4,823 | 1.5745 → 1.5757 | 0.98217 → 0.98199 |
+| 2025/26 | 4,789 | 1.5749 → 1.5753 | 0.99104 → 0.99055 |
+| 2026/27 through Dec 16 | 2,018 | 1.6505 → 1.6485 | 0.98517 → 0.98225 |
+
+The ensemble improved calibrated 1X2 log loss in every holdout. On the latest holdout, it lowered MAE for away goals, home shots on target and home corners. Exact-score log loss and Brier scores for over 2.5 and both teams to score rose on that holdout. The recency-weighted candidate earned no weight on validation. The baseline remains the default forecast.
+
 ## Forecast a fixture
 
 ```bash
@@ -156,10 +173,10 @@ python -m src.data_ingestion --refresh-recent
 
 ## Test the next improvement
 
-1. Pick one change and record the current metrics from `data/processed/match_backtest.json`.
-2. Compare validation results using the same dates, fixtures and feature timestamps. For draw changes, check log loss, draw Brier score, precision, recall and overall accuracy.
-3. Run the tests and an Arsenal–Chelsea forecast. Compare both holdouts after choosing the change on validation data.
-4. Check that Git contains the source, tests and documentation. Inspect the commit and push it to the approved branch.
+1. Keep `main` as the release branch and `develop` as the integration branch. Start model work from `develop` with `git switch -c model/<short-name> develop`. Use `feature/` or `fix/` for other short-lived branches.
+2. Record the baseline and compare changes on validation fixtures using the same dates and feature timestamps. Run `.\run.cmd Test` and compare all available holdouts after choosing the model on validation data.
+3. Push the work branch and open a pull request into `develop`. After checks pass, merge it. GitHub Actions deletes merged same-repository branches under `model/`, `feature/`, `fix/`, and `release/` when their tips still match the merged commit.
+4. To publish a release, start a `release/` branch from `develop` and merge its pull request into `main`. Keep both long-lived branches after every merge. Remove a merged local work branch with `git branch -d <branch-name>` once you have switched to the updated destination branch.
 
 Reusable task prompt
 
