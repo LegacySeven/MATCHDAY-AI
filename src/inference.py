@@ -118,10 +118,10 @@ def init_predictor(enriched_df, elo_engine, feature_cols, model, model_name="Bes
 
 
 def init_saved_predictor(df, *, availability=None, player_model=False, production_model=False,
-                         augmented_model=False, model_path=MODEL_PATH):
+                         augmented_model=False, target_ensemble=False, model_path=MODEL_PATH):
     """Load the validation-selected model and lineup ranker."""
     global _predictor
-    if sum((player_model, production_model, augmented_model)) > 1:
+    if sum((player_model, production_model, augmented_model, target_ensemble)) > 1:
         raise ValueError("Choose one forecast model")
     bundle = load_forecast(model_path)
     archive = bundle["archive"]
@@ -135,12 +135,15 @@ def init_saved_predictor(df, *, availability=None, player_model=False, productio
         model = bundle.get("production_model")
     if augmented_model:
         model = bundle.get("augmented_model")
+    if target_ensemble:
+        model = bundle.get("target_ensemble")
     if model is None:
         raise ValueError("The selected model is missing from this artifact. Train with the corresponding feature tier.")
+    needs_production_history = any(column.startswith("Pre_") for column in model["columns"])
     _predictor = MatchPredictor(
         df, model["columns"], model["models"], model["name"], archive=archive, ranker=bundle["ranker"],
         outcome=model.get("outcome"), trained_through=bundle.get("trained_through"),
-        production=bundle.get("production_history") if production_model or augmented_model else None,
+        production=bundle.get("production_history") if needs_production_history else None,
     )
     return _predictor
 
