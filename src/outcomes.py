@@ -110,6 +110,10 @@ class OutcomeModel:
     classifier: object = None
     draw_ratio: float = 1.
 
+    @property
+    def score_rho(self):
+        return self.rho if self.method in (METHODS[1], METHODS[3]) else 0.
+
     def probabilities(self, counts, X, columns):
         if self.method == METHODS[0]:
             return poisson_probabilities(counts)
@@ -127,9 +131,19 @@ def outcome_metrics(labels, probabilities, draw_ratio=1.):
     precision, recall, f1, counts = precision_recall_fscore_support(
         labels, picks, labels=[0, 1, 2], zero_division=0
     )
-    draw_actual = labels == 1
-    frequency = float(draw_actual.mean())
     errors = probabilities - np.eye(3)[labels]
+    by_class = {}
+    for idx, name in enumerate(OUTCOMES):
+        actual = labels == idx
+        by_class[name] = {
+            "average_precision": average_precision_score(actual, probabilities[:, idx]) if counts[idx] else None,
+            "brier": float(np.mean(errors[:, idx] ** 2)),
+            "mean_probability": float(probabilities[:, idx].mean()),
+            "frequency": float(actual.mean()),
+            "correct": int(np.sum(actual & (picks == idx))),
+            "predicted": int(np.sum(picks == idx)),
+            "observed": int(counts[idx]),
+        }
     return {
         "outcome_log_loss": log_loss(labels, probabilities, labels=[0, 1, 2]),
         "outcome_brier": float(np.mean(np.sum(errors ** 2, axis=1))),
@@ -137,16 +151,10 @@ def outcome_metrics(labels, probabilities, draw_ratio=1.):
         "outcome_accuracy": accuracy_score(labels, picks),
         "outcome_argmax_accuracy": accuracy_score(labels, probabilities.argmax(axis=1)),
         "outcome_macro_precision": float(precision.mean()),
+        "outcome_macro_recall": float(recall.mean()),
         "outcome_macro_f1": float(f1.mean()),
         "outcome_precision": dict(zip(OUTCOMES, precision.tolist())),
         "outcome_recall": dict(zip(OUTCOMES, recall.tolist())),
-        "draw": {
-            "average_precision": average_precision_score(draw_actual, probabilities[:, 1]) if counts[1] else None,
-            "brier": float(np.mean((probabilities[:, 1] - draw_actual) ** 2)),
-            "mean_probability": float(probabilities[:, 1].mean()),
-            "frequency": frequency,
-            "correct": int(np.sum(draw_actual & (picks == 1))),
-            "predicted": int(np.sum(picks == 1)),
-            "observed": int(counts[1]),
-        },
+        "outcomes_by_class": by_class,
+        "draw": by_class["draw"],
     }

@@ -75,7 +75,7 @@ class MatchPredictor:
         else:
             counts = np.asarray(self.model.predict(X)).reshape(-1).clip(min=.01)
         probabilities = self.outcome.probabilities(counts[None, :], X, self.feature_cols)[0]
-        rho = float(bounded_rho(counts[0], counts[1], self.outcome.rho))
+        rho = float(bounded_rho(counts[0], counts[1], self.outcome.score_rho))
         grid = coherent_score_grid(counts[0], counts[1], probabilities, rho)
         over, under = get_over_under(grid)
         btts_yes, btts_no = get_btts(grid)

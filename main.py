@@ -8,7 +8,7 @@ import pandas as pd
 from threadpoolctl import threadpool_limits
 from tabulate import tabulate
 
-from src.config import TEST_SEASON, TRAIN_SEASONS
+from src.config import TARGET_LABELS, TEST_SEASON, TRAIN_SEASONS
 from src.data_ingestion import load_all_data, load_recent_matches
 from src.event_history import EVENT_DIR, load_cup_calendar, load_event_history
 from src.forecast_model import MODEL_PATH, REPORT_PATH, fit_and_backtest, save_forecast
@@ -127,16 +127,23 @@ def train(args):
     if bundle.get("augmented_model"):
         print(f"Best augmented candidate by validation 1X2 log loss: {bundle['augmented_model']['name']}")
     outcome_report = report["outcomes"]
-    print(f"Outcome model: {outcome_report['selected_method']}  |  Draw pick ratio: {outcome_report['draw_pick_ratio']:.2f}")
+    print(f"Outcome model: {outcome_report['selected_method']}")
     outcome_rows = []
     for split, season in (("test", TEST_SEASON), ("later_test", recent_holdout), ("latest_test", latest_holdout)):
-        for label, metrics in outcome_report.get(split, {}).items():
-            outcome_rows.append((
-                season, label.replace("_", " "), metrics["outcome_log_loss"],
-                metrics["outcome_accuracy"], metrics["outcome_precision"]["draw"],
-                metrics["outcome_recall"]["draw"],
-            ))
-    print(tabulate(outcome_rows, headers=("Season", "Outcome method", "Log loss", "Accuracy", "Draw precision", "Draw recall"), floatfmt=".4f"))
+        if split in outcome_report:
+            result = outcome_report[split]
+            for label in ("independent_poisson", "calibrated_argmax", "calibrated_pick"):
+                metrics = result[label]
+                outcome_rows.append((
+                    season, label.replace("_", " "), metrics["outcome_log_loss"], metrics["outcome_accuracy"],
+                    *(metrics["outcome_recall"][outcome] for outcome in ("home", "draw", "away")),
+                ))
+    print(tabulate(outcome_rows, headers=("Season", "Outcome method", "Log loss", "Accuracy",
+                                         "Home recall", "Draw recall", "Away recall"), floatfmt=".4f"))
+    print(tabulate(
+        [(TARGET_LABELS[target], name) for target, name in report["count_models_by_target"].items()],
+        headers=("Count target", "Lowest validation MAE"),
+    ))
     print(f"Model: {model_path}\nReport: {report_path}")
 
 

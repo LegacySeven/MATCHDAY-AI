@@ -10,11 +10,11 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import PoissonRegressor
-from sklearn.metrics import mean_absolute_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from src.config import DATA_PROCESSED_DIR, MODEL_DIR, RANDOM_STATE, TARGET_COLUMNS
+from src.forecast_diagnostics import forecast_metrics, goal_distribution_metrics
 from src.match_history import VENUE_STATS
 from src.outcomes import (
     METHODS, OutcomeModel, choose_draw_ratio, fit_direct, fit_draw_correction,
@@ -62,23 +62,6 @@ def predict_counts(models, features):
     return np.column_stack([model.predict(features) for model in models]).clip(min=.01)
 
 
-def forecast_metrics(frame, predictions):
-    actual = frame[TARGET_COLUMNS].to_numpy(dtype=float, na_value=np.nan)
-    per_target = {}
-    n_targets = {}
-    for idx, target in enumerate(TARGET_COLUMNS):
-        observed = np.isfinite(actual[:, idx])
-        n_targets[target] = int(observed.sum())
-        if observed.any():
-            per_target[target] = mean_absolute_error(actual[observed, idx], predictions[observed, idx])
-    return {
-        "matches": len(frame), "targets_observed": n_targets, "target_mae": per_target,
-        "mean_mae": float(np.mean(list(per_target.values()))),
-        "goal_mae": float(np.mean([per_target["FTHG"], per_target["FTAG"]])),
-        **outcome_metrics(outcome_labels(frame), poisson_probabilities(predictions)),
-    }
-
-
 def backtest_outcomes(candidate, train_frame, validation_frame, test_frames):
     columns = candidate["columns"]
     validation_counts = candidate.pop("validation_counts")
@@ -98,7 +81,10 @@ def backtest_outcomes(candidate, train_frame, validation_frame, test_frames):
     for method in METHODS:
         model = OutcomeModel(method, rho, direct)
         probs = model.probabilities(validation_counts, validation_X, columns)
-        candidates[method] = outcome_metrics(validation_labels, probs)
+        candidates[method] = {
+            **outcome_metrics(validation_labels, probs),
+            "goal_distributions": goal_distribution_metrics(validation_frame, validation_counts, probs, model.score_rho),
+        }
     selected = min(candidates, key=lambda method: candidates[method]["outcome_log_loss"])
     validation_model = OutcomeModel(selected, rho, direct)
     validation_probabilities = validation_model.probabilities(validation_counts, validation_X, columns)
@@ -127,10 +113,15 @@ def backtest_outcomes(candidate, train_frame, validation_frame, test_frames):
         labels = outcome_labels(held_out)
         counts = predict_counts(candidate["models"], X)
         probabilities = calibrated.probabilities(counts, X, columns)
+        independent = poisson_probabilities(counts)
         report[split] = {
-            "independent_poisson": outcome_metrics(labels, poisson_probabilities(counts)),
+            "independent_poisson": outcome_metrics(labels, independent),
             "calibrated_argmax": outcome_metrics(labels, probabilities),
             "calibrated_pick": outcome_metrics(labels, probabilities, draw_ratio),
+            "goal_distributions": {
+                "independent_poisson": goal_distribution_metrics(held_out, counts, independent, 0.),
+                "calibrated": goal_distribution_metrics(held_out, counts, probabilities, calibrated.score_rho),
+            },
         }
     return report
 
@@ -248,6 +239,15 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
     champion = {**champion, "player_model": player_model, "production_model": production_model,
                 "augmented_model": augmented_model}
     report["selected_model"] = champion["name"]
+    report["count_models_by_target"] = {
+        target: min(
+            (name for name, metrics in report["models"].items()
+             if target in metrics.get("validation", {}).get("target_mae", {})),
+            key=lambda name: report["models"][name]["validation"]["target_mae"][target],
+            default=None,
+        )
+        for target in TARGET_COLUMNS
+    }
     return champion, report
 
 

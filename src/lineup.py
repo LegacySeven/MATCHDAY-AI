@@ -1,7 +1,7 @@
 """Predict starting elevens and turn them into pre-match team features."""
 
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -293,6 +293,8 @@ def build_player_features(matches, archive, test_cutoff):
     test_rows = (matches["Season"] == TEST_SEASON).to_numpy()
     train_x, train_y = [], []
     report = defaultdict(list)
+    season_values = matches["Season"].to_numpy()
+    per_season = {season: Counter() for season in season_values[~before_test]}
     ranker = None
     for block in sorted(set(blocks)):
         indices = np.flatnonzero(blocks == block)
@@ -310,11 +312,22 @@ def build_player_features(matches, archive, test_cutoff):
                 offset = n * feature_count
                 if not pool.ids:
                     values[idx, offset:offset + feature_count] = list(lineup_features(pool, []).values())
+                    if actual and not before_test[idx]:
+                        per_season[season_values[idx]]["labelled_sides"] += 1
                     if actual and test_rows[idx]:
                         report["observed"].append(0)
                     continue
                 selected = choose_xi(pool, next(scores)) if scores is not None else predict_side(pool, None)
                 values[idx, offset:offset + feature_count] = list(lineup_features(pool, selected).values())
+                if actual and not before_test[idx]:
+                    chosen = {pool.ids[i] for i in selected}
+                    season = per_season[season_values[idx]]
+                    season["labelled_sides"] += 1
+                    season["sides_with_candidates"] += 1
+                    season["selected"] += len(chosen)
+                    season["correct"] += len(actual & chosen)
+                    season["correct_last_xi"] += len(actual & pool.previous)
+                    season["exact_xis"] += int(chosen == actual)
                 if actual and test_rows[idx]:
                     report["observed"].append(1)
                     chosen = set(pool.ids[i] for i in selected)
@@ -332,5 +345,17 @@ def build_player_features(matches, archive, test_cutoff):
         "starters_correct_per_team": sum(report["hits"]) / max(1, len(report["observed"])),
         "previous_xi_correct_same_sample": sum(report["previous_hits"]) / max(1, len(report["observed"])),
         "candidate_recall": sum(report["candidate_hits"]) / max(1, len(report["observed"]) * 11),
+        "by_season": {
+            season: {
+                "fixture_sides": int(np.count_nonzero((season_values == season) & ~before_test)) * 2,
+                "labelled_sides": scores["labelled_sides"],
+                "sides_with_candidates": scores["sides_with_candidates"],
+                "starter_precision": scores["correct"] / scores["selected"] if scores["selected"] else None,
+                "starters_correct_per_team": scores["correct"] / scores["labelled_sides"] if scores["labelled_sides"] else None,
+                "previous_xi_correct_per_team": scores["correct_last_xi"] / scores["labelled_sides"] if scores["labelled_sides"] else None,
+                "exact_xis": scores["exact_xis"],
+            }
+            for season, scores in per_season.items()
+        },
     }
     return pd.DataFrame(values, columns=columns, index=matches.index), ranker, metrics

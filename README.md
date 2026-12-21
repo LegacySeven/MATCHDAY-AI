@@ -114,6 +114,22 @@ The augmented candidate is selected by validation log loss and saved alongside t
 
 The repeat run covered 4,823, 4,789, and 2,018 matches in the three test windows. The baseline had the lowest validation log loss, and the augmented models had lower draw-aware recall on the latest sample. These results support keeping the baseline as the primary forecast. The xG-only refit is the best augmented candidate by validation log loss.
 
+## Evaluate all forecast outputs
+
+```powershell
+.\run.cmd Test
+.\run.cmd Train --repeat --local-player-data --output-dir data/processed/full-evaluation
+```
+
+Run this benchmark with the cached results, player history and Understat data. It compares linear and boosted count models, as well as the repeated xG and squad feature refits. The report covers:
+
+- **Home win, draw and away win.** Log loss, Brier, ranked probability score, accuracy, precision and recall, with forecast and observed rates for each class.
+- **Home and away goals, shots on target, and corners.** MAE, RMSE, signed forecast bias, and Poisson deviance on fixtures with observed counts. The report identifies the lowest-validation-MAE model separately for each count target.
+- **Score probabilities.** Exact-score log loss and calibration scores for over 2.5 goals and both teams to score. The independent and calibrated distributions use the same scoring rules.
+- **Projected starting XIs.** Label coverage, starter precision, average correct starters, exact XI matches, and a comparison with repeating the prior XI for each holdout season.
+
+The full report and trained benchmark artifact are saved under `data/processed/full-evaluation`. Models named as best by target are individual comparisons using the validation season.
+
 ## Forecast a fixture
 
 ```bash
