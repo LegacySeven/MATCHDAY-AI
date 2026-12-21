@@ -135,9 +135,28 @@ def backtest_outcomes(candidate, train_frame, validation_frame, test_frames):
     return report
 
 
-def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, later, *, fast=False, production_sets=None):
+def fit_candidate(name, columns, kind, train_frame, validation_frame, training, evaluation_frames):
+    label = f"{name} / {kind}"
+    logger.info("Training %s", label)
+    fitted = fit_counts(train_frame, columns, kind)
+    validation_counts = predict_counts(fitted, validation_frame[columns].to_numpy(np.float32))
+    scores = forecast_metrics(validation_frame, validation_counts)
+    fitted = fit_counts(training, columns, kind)
+    metrics = {"validation": scores}
+    for split, held_out in evaluation_frames.items():
+        predictions = predict_counts(fitted, held_out[columns].to_numpy(np.float32))
+        metrics[split] = forecast_metrics(held_out, predictions)
+    logger.info("%s | validation MAE %.4f | test MAE %.4f | test 1X2 log loss %.4f",
+                label, scores["mean_mae"], metrics["test"]["mean_mae"], metrics["test"]["outcome_log_loss"])
+    return {"name": label, "columns": columns, "models": fitted, "kind": kind,
+            "validation_counts": validation_counts}, metrics
+
+
+def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, later, *,
+                     fast=False, production_sets=None, repeat_groups=None, latest=None):
     original = original_inputs(team_cols)
     training = frame.loc[train | validation]
+    train_frame = frame.loc[train]
     validation_frame = frame.loc[validation]
     test_frame = frame.loc[test]
     later_frame = frame.loc[later]
@@ -153,16 +172,27 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
     variants.update(production_sets)
     xg_history = test_frame.get("Pre_XGCoverage")
     both_xi = (test_frame["Home_XI_Known"] == 1) & (test_frame["Away_XI_Known"] == 1) if player_cols else None
+    test_frames = {"test": test_frame}
+    if not later_frame.empty:
+        test_frames["later_test"] = later_frame
+    if latest is not None and latest.any():
+        test_frames["latest_test"] = frame.loc[latest]
+    evaluation_frames = test_frames.copy()
+    if both_xi is not None and both_xi.any():
+        evaluation_frames["test_both_xi"] = test_frame.loc[both_xi]
+    if xg_history is not None:
+        for cohort, mask in (("with_xg_history", xg_history.gt(0)), ("without_xg_history", xg_history.eq(0))):
+            if mask.any():
+                evaluation_frames[cohort] = test_frame.loc[mask]
     starting = training[TARGET_COLUMNS].mean().to_numpy()
     report = {
         "fit_matches": int(train.sum()), "validation_matches": int(validation.sum()),
         "test_matches": int(test.sum()), "models": {},
     }
-    report["models"]["Historical mean"] = {"test": forecast_metrics(test_frame, np.tile(starting, (len(test_frame), 1)))}
-    if not later_frame.empty:
-        report["models"]["Historical mean"]["later_test"] = forecast_metrics(
-            later_frame, np.tile(starting, (len(later_frame), 1))
-        )
+    report["models"]["Historical mean"] = {
+        split: forecast_metrics(held_out, np.tile(starting, (len(held_out), 1)))
+        for split, held_out in test_frames.items()
+    }
     champion = None
     best_validation = np.inf
     player_model = None
@@ -171,29 +201,11 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
     best_production_validation = np.inf
     for name, columns in variants.items():
         for kind in (("Poisson",) if fast else ("Poisson", "Boosted Poisson")):
-            label = f"{name} / {kind}"
-            logger.info("Training %s", label)
-            fitted = fit_counts(frame.loc[train], columns, kind)
-            validation_counts = predict_counts(fitted, validation_frame[columns].to_numpy(np.float32))
-            scores = forecast_metrics(validation_frame, validation_counts)
-            fitted = fit_counts(training, columns, kind)
-            predictions = predict_counts(fitted, test_frame[columns].to_numpy(np.float32))
-            metrics = {"validation": scores, "test": forecast_metrics(test_frame, predictions)}
-            if both_xi is not None and both_xi.any():
-                metrics["test_both_xi"] = forecast_metrics(test_frame.loc[both_xi], predictions[both_xi.to_numpy()])
-            if xg_history is not None:
-                for cohort, mask in (("with_xg_history", xg_history.gt(0)), ("without_xg_history", xg_history.eq(0))):
-                    if mask.any():
-                        metrics[cohort] = forecast_metrics(test_frame.loc[mask], predictions[mask.to_numpy()])
-            if not later_frame.empty:
-                metrics["later_test"] = forecast_metrics(
-                    later_frame, predict_counts(fitted, later_frame[columns].to_numpy(np.float32))
-                )
-            report["models"][label] = metrics
-            logger.info("%s | validation MAE %.4f | test MAE %.4f | test 1X2 log loss %.4f",
-                        label, scores["mean_mae"], metrics["test"]["mean_mae"], metrics["test"]["outcome_log_loss"])
-            candidate = {"name": label, "columns": columns, "models": fitted, "kind": kind,
-                         "validation_counts": validation_counts}
+            candidate, metrics = fit_candidate(
+                name, columns, kind, train_frame, validation_frame, training, evaluation_frames,
+            )
+            report["models"][candidate["name"]] = metrics
+            scores = metrics["validation"]
             if name not in production_sets and scores["mean_mae"] < best_validation:
                 best_validation = scores["mean_mae"]
                 champion = candidate
@@ -203,8 +215,8 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
             if name in production_sets and scores["outcome_log_loss"] < best_production_validation:
                 best_production_validation = scores["outcome_log_loss"]
                 production_model = candidate
-    test_frames = {"test": test_frame, "later_test": later_frame}
-    report["outcomes"] = backtest_outcomes(champion, frame.loc[train], validation_frame, test_frames)
+    champion_kind = champion["kind"]
+    report["outcomes"] = backtest_outcomes(champion, train_frame, validation_frame, test_frames)
     if player_model is not None and player_model is not champion:
         report["player_model_outcomes"] = backtest_outcomes(player_model, frame.loc[train], validation_frame, test_frames)
     if production_model is not None:
@@ -212,7 +224,29 @@ def fit_and_backtest(frame, train, validation, test, team_cols, player_cols, lat
         report["production_outcomes"] = backtest_outcomes(
             production_model, frame.loc[train], validation_frame, test_frames
         )
-    champion = {**champion, "player_model": player_model, "production_model": production_model}
+    augmented_model = None
+    if repeat_groups:
+        logger.info("Repeating the fit with additional feature groups on %s", champion["name"])
+        report["augmentation_outcomes"] = {}
+        best_loss = np.inf
+        for name, additions in repeat_groups.items():
+            columns = list(dict.fromkeys([*champion["columns"], *additions]))
+            if columns == champion["columns"]:
+                continue
+            candidate, metrics = fit_candidate(
+                name, columns, champion_kind, train_frame, validation_frame, training, evaluation_frames,
+            )
+            label = candidate["name"]
+            report["models"][label] = metrics
+            outcomes = backtest_outcomes(candidate, train_frame, validation_frame, test_frames)
+            report["augmentation_outcomes"][label] = outcomes
+            loss = outcomes["validation_policy"]["outcome_log_loss"]
+            if loss < best_loss:
+                augmented_model, best_loss = candidate, loss
+        if augmented_model is not None:
+            report["augmented_model"] = augmented_model["name"]
+    champion = {**champion, "player_model": player_model, "production_model": production_model,
+                "augmented_model": augmented_model}
     report["selected_model"] = champion["name"]
     return champion, report
 

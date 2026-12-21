@@ -94,6 +94,18 @@ The existing lineup-aware model scored better on both full holdouts, so the comp
 
 Results, xG, and cards enter feature history after the match day. The mean forecast excludes same-fixture events, raw finishing residuals, woodwork and deflections. The existing draw calibration is evaluated independently for the compact candidate.
 
+## Repeat a retraining benchmark
+
+```powershell
+.\run.cmd Test
+.\run.cmd Train --fast --repeat --local-player-data --output-dir data/processed/retrain-repeat
+.\run.cmd Predict --model-path data/processed/retrain-repeat/match_forecast.pkl --augmented-model --home Arsenal --away Chelsea --league EPL --date 2025-03-16
+```
+
+The repeat run trains the existing feature sets first. It then refits the selected baseline with xG and set-piece history, followed by additional squad features when player history is available. All rounds share the same historical inputs and chronological splits. The report compares calibrated log loss, Brier score, ranked probability score, draw precision and recall, and count errors. The comparison uses 2023/24 for validation. With cached 2026/27 results, it also scores that partial season and records the latest included date.
+
+The augmented candidate is selected by validation log loss and saved alongside the baseline in the experiment artifact. The commands above use the saved experiment in isolation. Run the Understat download command from the compact benchmark section if the xG cache is empty.
+
 ## Forecast a fixture
 
 ```bash

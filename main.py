@@ -25,13 +25,20 @@ def train(args):
     recent = load_recent_matches(raw)
     next_season_year = (int(TEST_SEASON[:2]) + 1) % 100
     recent_holdout = f"{next_season_year:02d}{(next_season_year + 1) % 100:02d}"
-    raw = recent.loc[recent["Season"].isin([*TRAIN_SEASONS, TEST_SEASON, recent_holdout])]
+    latest_holdout = f"{(next_season_year + 1) % 100:02d}{(next_season_year + 2) % 100:02d}"
+    seasons = [*TRAIN_SEASONS, TEST_SEASON, recent_holdout]
+    if args.repeat:
+        seasons.append(latest_holdout)
+    raw = recent.loc[recent["Season"].isin(seasons) & recent["Date"].lt(pd.Timestamp.today().normalize())]
     production = None
     production_sets = {}
-    if args.production:
+    if args.production or args.repeat:
         events = load_event_history(recent, args.event_data)
-        calendar = load_cup_calendar(recent, args.player_data)
+        if args.repeat and not events:
+            raise ValueError("The repeat benchmark needs linked xG from python -m src.event_history")
+        calendar = load_cup_calendar(recent, args.player_data) if args.production else {}
         production = (events, calendar)
+    if args.production:
         production_sets["Compact prior-day"] = list(CORE_COLUMNS)
         if events:
             production_sets["Compact with xG"] = list(CORE_COLUMNS + EVENT_COLUMNS)
@@ -67,13 +74,22 @@ def train(args):
             production_sets["Compact with projected squad"] = list(base + SQUAD_COLUMNS)
 
     later = matches["Season"].eq(recent_holdout) & matches["Date"].gt(matches.loc[test, "Date"].max())
+    latest = matches["Season"].eq(latest_holdout) & matches["Date"].gt(matches.loc[test | later, "Date"].max())
+    repeat_groups = {}
+    if args.repeat:
+        repeat_groups["Existing model with xG"] = EVENT_COLUMNS
+        if player_columns:
+            repeat_groups["Existing model with xG and squad context"] = EVENT_COLUMNS + SQUAD_COLUMNS
     bundle, report = fit_and_backtest(
         matches, train, validation, test, team_columns, player_columns, later,
-        fast=args.fast, production_sets=production_sets,
+        fast=args.fast, production_sets=production_sets, repeat_groups=repeat_groups, latest=latest,
     )
     report.update(validation_season=validation_season, test_season=TEST_SEASON, starting_xi=lineup_metrics)
     if later.any():
         report["later_test_season"] = recent_holdout
+    if latest.any():
+        report["latest_test_season"] = latest_holdout
+        report["latest_test_through"] = matches.loc[latest, "Date"].max().date().isoformat()
     report["raw_data"] = {
         "rows": len(raw),
         "leagues": int(raw["League"].nunique()),
@@ -108,10 +124,12 @@ def train(args):
     print(f"Selected on {validation_season}: {bundle['name']}")
     if bundle.get("production_model"):
         print(f"Best compact candidate by validation 1X2 log loss: {bundle['production_model']['name']}")
+    if bundle.get("augmented_model"):
+        print(f"Best augmented candidate by validation 1X2 log loss: {bundle['augmented_model']['name']}")
     outcome_report = report["outcomes"]
     print(f"Outcome model: {outcome_report['selected_method']}  |  Draw pick ratio: {outcome_report['draw_pick_ratio']:.2f}")
     outcome_rows = []
-    for split, season in (("test", TEST_SEASON), ("later_test", recent_holdout)):
+    for split, season in (("test", TEST_SEASON), ("later_test", recent_holdout), ("latest_test", latest_holdout)):
         for label, metrics in outcome_report.get(split, {}).items():
             outcome_rows.append((
                 season, label.replace("_", " "), metrics["outcome_log_loss"],
@@ -133,6 +151,8 @@ def main():
     parser.add_argument("--fast", action="store_true", help="Compare feature sets using linear count models only")
     parser.add_argument("--output-dir", type=Path, help="Save an experiment without replacing the default forecast")
     parser.add_argument("--production", action="store_true", help="Benchmark compact, point-in-time feature sets")
+    parser.add_argument("--repeat", action="store_true",
+                        help="Refit the baseline with xG and squad feature additions and score one newer holdout")
     parser.add_argument("--event-data", type=Path, default=EVENT_DIR, help="Cached Understat fixtures and shots")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

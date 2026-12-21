@@ -93,6 +93,7 @@ def main():
     tier = parser.add_mutually_exclusive_group()
     tier.add_argument("--player-model", action="store_true", help="Use the best lineup-aware match model")
     tier.add_argument("--production-model", action="store_true", help="Use the best compact benchmark candidate")
+    tier.add_argument("--augmented-model", action="store_true", help="Use the best augmented repeat candidate")
     parser.add_argument("--model-path", default=MODEL_PATH, help="Load a saved forecast artifact")
     parser.add_argument("--home-available", nargs="+", type=int, help="Only consider these home player IDs")
     parser.add_argument("--away-available", nargs="+", type=int, help="Only consider these away player IDs")
@@ -100,7 +101,7 @@ def main():
     args = parser.parse_args()
     model_options = dict(
         availability=args.availability, player_model=args.player_model,
-        production_model=args.production_model, model_path=args.model_path,
+        production_model=args.production_model, augmented_model=args.augmented_model, model_path=args.model_path,
     )
     if bool(args.home) != bool(args.away) or (args.json and not args.home):
         parser.error("Provide both --home and --away for a non-interactive forecast")
