@@ -83,6 +83,7 @@ def train(args):
     bundle, report = fit_and_backtest(
         matches, train, validation, test, team_columns, player_columns, later,
         fast=args.fast, production_sets=production_sets, repeat_groups=repeat_groups, latest=latest,
+        target_ensemble=args.target_ensemble,
     )
     report.update(validation_season=validation_season, test_season=TEST_SEASON, starting_xi=lineup_metrics)
     if later.any():
@@ -144,6 +145,13 @@ def train(args):
         [(TARGET_LABELS[target], name) for target, name in report["count_models_by_target"].items()],
         headers=("Count target", "Lowest validation MAE"),
     ))
+    if "target_ensemble" in report:
+        details = report["target_ensemble"]
+        print(tabulate(
+            [(TARGET_LABELS[target], ", ".join(f"{name} ({weight:.0%})" for name, weight in weights.items()))
+             for target, weights in details["weights_by_target"].items()],
+            headers=("Count target", "Validation-selected ensemble weights"),
+        ))
     print(f"Model: {model_path}\nReport: {report_path}")
 
 
@@ -160,6 +168,8 @@ def main():
     parser.add_argument("--production", action="store_true", help="Benchmark compact, point-in-time feature sets")
     parser.add_argument("--repeat", action="store_true",
                         help="Refit the baseline with xG and squad feature additions and score one newer holdout")
+    parser.add_argument("--target-ensemble", action="store_true",
+                        help="Benchmark recency weighting and choose a separate blend for each count target")
     parser.add_argument("--event-data", type=Path, default=EVENT_DIR, help="Cached Understat fixtures and shots")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
